@@ -1,4 +1,6 @@
-# Lazo
+# Lazo Classic
+
+Lazo Classic es la edición que se mantiene en `main`. Lazo Isla queda en desuso. Su código publicado se conserva en las etiquetas `windows-v0.7.0` y `windows-v0.7.1`.
 
 Aplicación para enviar archivos directamente entre equipos Windows 10 y 11 y Mac con Apple Silicon (macOS 14 o posterior) de una misma subred privada. Todo el tráfico va cifrado y cada equipo demuestra quién es. Funciona en segundo plano desde la bandeja y se abre con **doble Alt izquierdo** o **Ctrl+Alt+L**. La ventana emerge desde la base de la pantalla donde está el cursor al abrir y queda centrada horizontalmente. La alerta de recepción aparece abajo a la derecha, sin robar el foco, y muestra un previo si el archivo es una imagen. Al terminar, ofrece **Mostrar en carpeta** y **Abrir**, y permanece visible hasta elegir una opción o cerrar.
 
@@ -46,6 +48,7 @@ Sección de herramientas de trabajo (ícono de llave). Hoy:
 
 - **Formatos de salida del conversor**: además de `.rcp` y `.rcs` (que solo escribe ReCap), Lazo mismo escribe **LAS, XYZ, PTS y CSV** desde LAS, LAZ y E57, con reducción de puntos por celdas. Al escribir la distancia de reducción aparece una **vista previa** con la zona de la nube tal cual y reducida (planta o frente; zona de inicio, medio o final del archivo). Es aproximada para ReCap.
 - **Xpace**: dónde se va el espacio en disco, al estilo de TreeSize. Analiza una unidad o carpeta en paralelo, sin administrador y sin leer el contenido de los archivos, y muestra un mapa de árbol (clic para entrar en una carpeta), la lista por carpetas, los archivos más grandes y los tipos de archivo. Tamaño lógico, como el Explorador; no sigue enlaces.
+- **GNSS · TPS a RINEX** (Windows, disponible en el código de `main`): selecciona o arrastra observaciones `.tps` de Topcon. Lazo muestra inicio y fin, intervalo, épocas y huecos, y compara los horarios de varios archivos en una línea de tiempo. Puedes elegir el nombre y la carpeta de salida para guardar los RINEX. Classic incluye TPS2RIN 1.40 de Topcon y realiza la conversión localmente. Consulta el [aviso de terceros](assets/tps2rin-LEEME.txt).
 
 ## Chat: borrar, grupos e historial
 

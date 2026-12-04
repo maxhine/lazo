@@ -12,12 +12,11 @@ using System.Windows.Media;
 
 namespace Lazo
 {
-    /// <summary>Sección «Utilidades»: herramientas de trabajo que no son de transferencia. Por ahora, nubes de puntos a ReCap.</summary>
+    /// <summary>Sección «Utilidades»: herramientas de trabajo que no son de transferencia.</summary>
     internal sealed partial class MainWindow
     {
         private bool _toolsOpen;
         private Border _toolsCard;
-        /// <summary>Utilidad abierta: «cloud» (nubes de puntos), «xpace» (espacio en disco) o «remote» (control remoto).</summary>
         private string _toolId = "cloud";
         private XpaceSession _xpace;
 
@@ -131,9 +130,16 @@ namespace Lazo
             gallery.Children.Add(ToolTile(CloudGlyph(), "Nube de puntos", "LAS, LAZ o E57 a ReCap, LAS, XYZ, PTS o CSV, con vista previa de la reducción", _toolId == "cloud", () => SelectTool("cloud")));
             gallery.Children.Add(ToolTile(XpaceGlyph(), "Xpace", "Dónde se va el espacio en disco: carpetas, archivos grandes y tipos", _toolId == "xpace", () => SelectTool("xpace")));
             gallery.Children.Add(ToolTile(Icons.Make("key", 20, Theme.Ink, 1.8), "Control remoto", "Entrar a otro equipo con su contraseña y controlarlo, con la resolución ajustada a tu ventana", _toolId == "remote", () => SelectTool("remote")));
+            gallery.Children.Add(ToolTile(Icons.Make("live", 20, Theme.Ink, 1.8), "GNSS · TPS a RINEX", "Analiza y convierte observaciones Topcon. Compara sus horarios y revisa los huecos.", _toolId == "tps", () => SelectTool("tps")));
             panel.Children.Add(gallery);
             panel.Children.Add(new Border { Height = 1, Background = Theme.Line, Margin = new Thickness(0, 0, 12, 12) });
-            panel.Children.Add(_toolId == "xpace" ? XpaceTool() : _toolId == "remote" ? RemoteTool() : PointCloudTool());
+            switch (_toolId)
+            {
+                case "xpace": panel.Children.Add(XpaceTool()); break;
+                case "remote": panel.Children.Add(RemoteTool()); break;
+                case "tps": panel.Children.Add(TpsTool()); break;
+                default: panel.Children.Add(PointCloudTool()); break;
+            }
             return Scroll(panel);
         }
 
@@ -575,6 +581,11 @@ namespace Lazo
 
         private UIElement CloudDrop(bool running)
         {
+            return FileDrop("Arrastra aquí archivos .las, .laz o .e57", running, PointCloudConverter.IsSupported, PickCloudFiles, AddCloudFiles);
+        }
+
+        private UIElement FileDrop(string prompt, bool running, Func<string, bool> supported, Action pick, Action<IEnumerable<string>> add)
+        {
             Border drop = new Border
             {
                 Margin = new Thickness(0, 12, 0, 0),
@@ -587,7 +598,7 @@ namespace Lazo
                 Cursor = running ? null : Cursors.Hand
             };
             StackPanel inside = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
-            TextBlock big = Theme.Text("Arrastra aquí archivos .las, .laz o .e57", 12.5, Theme.Ink, FontWeights.SemiBold);
+            TextBlock big = Theme.Text(prompt, 12.5, Theme.Ink, FontWeights.SemiBold);
             big.HorizontalAlignment = HorizontalAlignment.Center;
             inside.Children.Add(big);
             TextBlock small = Theme.Text("o haz clic para elegirlos", 11, Theme.Muted);
@@ -595,11 +606,11 @@ namespace Lazo
             inside.Children.Add(small);
             drop.Child = inside;
             if (running) { drop.Opacity = 0.5; return drop; }
-            drop.MouseLeftButtonUp += (s, e) => PickCloudFiles();
+            drop.MouseLeftButtonUp += (s, e) => pick();
             drop.DragOver += (s, e) =>
             {
                 bool any = e.Data.GetDataPresent(DataFormats.FileDrop) &&
-                           ((string[])e.Data.GetData(DataFormats.FileDrop)).Any(PointCloudConverter.IsSupported);
+                           ((string[])e.Data.GetData(DataFormats.FileDrop)).Any(supported);
                 e.Effects = any ? DragDropEffects.Copy : DragDropEffects.None;
                 drop.BorderBrush = any ? Theme.SelectionFill : Theme.Line;
                 e.Handled = true;
@@ -609,7 +620,7 @@ namespace Lazo
             {
                 e.Handled = true;
                 if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-                AddCloudFiles((string[])e.Data.GetData(DataFormats.FileDrop));
+                add((string[])e.Data.GetData(DataFormats.FileDrop));
             };
             return drop;
         }

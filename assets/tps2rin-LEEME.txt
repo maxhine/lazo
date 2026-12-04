@@ -1,0 +1,3 @@
+TPS2RIN 1.40 es el conversor de archivos .tps a RINEX de Topcon Positioning Systems.
+Lazo Classic incluye la misma copia sin modificar que se distribuyó con Lazo Isla.
+TPS2RIN es propiedad de Topcon Positioning Systems y se rige por sus propios términos.

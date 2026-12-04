@@ -4176,6 +4176,7 @@ namespace Lazo
 
         private void Cleanup()
         {
+            CloseTps();
             _motion.Cancel();
             _searchDelay.Stop();
             if (_everything != null) _everything.Dispose();
