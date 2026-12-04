@@ -1,10 +1,14 @@
-using System;
+﻿using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Reflection;
-using System.Text;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
+using System.Security.Cryptography;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace Lazo
@@ -12,12 +16,27 @@ namespace Lazo
     internal static class Updater
     {
         public const string Repo = "maxhine/lazo";
-        /// <summary>
-        /// Clave pública P-256 (X || Y) que firma las versiones. La privada no está en el repositorio: solo en el
-        /// equipo que publica (~/.lazo/release-signing-key.pem). Cada instalador lleva al lado su firma «.sig».
-        /// </summary>
-        internal const string ReleaseKey = "8a3ce980b63d00c676ebe200b094a90f5c8d78a4614bf7b99fc0560bd7e505325a9f09929f4adaaa7fdcfada9cbfcb929737b3595f69175aed94c0485367df89";
+        private const string TagPrefix = "windows-v";
+        private const long MaxInstallerBytes = 512L * 1024 * 1024;
         private static readonly Version Current = Assembly.GetExecutingAssembly().GetName().Version;
+        private static int _checking;
+
+        [DataContract]
+        internal sealed class WindowsRelease
+        {
+            [DataMember(Name = "tag_name")] public string Tag { get; set; }
+            [DataMember(Name = "draft")] public bool Draft { get; set; }
+            [DataMember(Name = "prerelease")] public bool Prerelease { get; set; }
+            [DataMember(Name = "assets")] public InstallerAsset[] Assets { get; set; }
+        }
+
+        [DataContract]
+        internal sealed class InstallerAsset
+        {
+            [DataMember(Name = "name")] public string Name { get; set; }
+            [DataMember(Name = "size")] public long Size { get; set; }
+            [DataMember(Name = "digest")] public string Digest { get; set; }
+        }
 
         public static bool Enabled { get; private set; }
 
@@ -48,84 +67,119 @@ namespace Lazo
 
         public static void Check(Action<string> report, Action shutdown)
         {
+            if (Interlocked.CompareExchange(ref _checking, 1, 0) != 0) return;
             Task.Run(() =>
             {
+                string setup = null;
                 try
                 {
-                    report("Buscando actualizaciones…");
-                    string setup = DownloadNewer();
-                    if (setup == null)
+                    report("Buscando actualizaciones de Windows…");
+                    ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+                    Version remote;
+                    string installed = Current.ToString(3);
+                    using (HttpWebResponse response = Request(new Uri("https://api.github.com/repos/" + Repo + "/releases?per_page=100")))
+                    using (Stream body = response.GetResponseStream())
                     {
-                        report("Lazo está actualizado.");
-                        return;
+                        InstallerAsset installer = LatestWindows(body, out remote);
+                        if (installer == null)
+                        {
+                            report("Lazo Classic " + installed + " · No hay una publicación para Windows.");
+                            return;
+                        }
+                        if (remote <= Current)
+                        {
+                            report("Lazo Classic " + installed + " está actualizado.");
+                            return;
+                        }
+                        setup = DownloadInstaller(remote, installer);
                     }
-                    report("Instalando actualización…");
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = setup,
-                        Arguments = "/update",
-                        UseShellExecute = true
-                    });
+
+                    report("Instalando Lazo Classic " + remote.ToString(3) + "…");
+                    Process.Start(new ProcessStartInfo { FileName = setup, Arguments = "/update", UseShellExecute = true });
+                    setup = null; // El instalador necesita el archivo después de que Lazo se cierre.
                     shutdown();
                 }
-                catch (UpdateRejectedException ex)
+                catch (UpdateRejectedException ex) { report(ex.Message); }
+                catch { report("No se pudo comprobar o descargar la actualización de Windows."); }
+                finally
                 {
-                    report(ex.Message);
-                }
-                catch
-                {
-                    report("No se pudo comprobar.");
+                    if (setup != null) DeleteFolder(System.IO.Path.GetDirectoryName(setup));
+                    Interlocked.Exchange(ref _checking, 0);
                 }
             });
         }
 
-        private static string DownloadNewer()
+        /// <summary>Busca el instalador de Classic que corresponde a la etiqueta de Windows más alta.</summary>
+        internal static InstallerAsset LatestWindows(Stream json, out Version version)
         {
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-            string json;
-            using (WebClient client = Client())
-                json = client.DownloadString("https://api.github.com/repos/" + Repo + "/releases/latest");
-            Match tag = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"v?([0-9]+\\.[0-9]+\\.[0-9]+)\"");
-            Version remote;
-            if (!tag.Success || !Version.TryParse(tag.Groups[1].Value, out remote) || remote <= Current) return null;
-            Match asset = Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"(https:[^\"]*Lazo-Setup-[^\"]+\\.exe)\"");
-            if (!asset.Success) return null;
-            string url = asset.Groups[1].Value.Replace("\\u0026", "&");
-            if (!Allowed(url)) return null;
-            Match signature = Regex.Match(json, "\"browser_download_url\"\\s*:\\s*\"(https:[^\"]*Lazo-Setup-[^\"]+\\.exe\\.sig)\"");
-            if (!signature.Success) throw new UpdateRejectedException("La actualización no está firmada; no se instaló.");
-            string sigUrl = signature.Groups[1].Value.Replace("\\u0026", "&");
-            if (!Allowed(sigUrl)) return null;
-            // Carpeta propia: otro programa no puede cambiar el instalador entre la comprobación y la ejecución.
-            string folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "Lazo-update-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(folder);
-            string file = System.IO.Path.Combine(folder, "Lazo-Setup-" + remote + ".exe");
-            string sig;
-            using (WebClient client = Client())
+            var serializer = new DataContractJsonSerializer(typeof(WindowsRelease[]));
+            var releases = (WindowsRelease[])serializer.ReadObject(json);
+            if (releases == null) throw new UpdateRejectedException("GitHub no devolvió la lista de publicaciones.");
+            InstallerAsset best = null;
+            version = null;
+            foreach (WindowsRelease release in releases)
             {
-                client.DownloadFile(url, file);
-                sig = client.DownloadString(sigUrl);
+                if (release == null || release.Draft || release.Prerelease || release.Tag == null ||
+                    !Regex.IsMatch(release.Tag, @"\Awindows-v[0-9]+\.[0-9]+\.[0-9]+\z") || release.Assets == null)
+                    continue;
+
+                Version candidate;
+                if (!Version.TryParse(release.Tag.Substring(TagPrefix.Length) + ".0", out candidate) ||
+                    (version != null && candidate <= version)) continue;
+
+                string name = InstallerName(candidate);
+                InstallerAsset asset = release.Assets.FirstOrDefault(a => a != null && a.Name == name);
+                if (asset == null) continue;
+                best = asset;
+                version = candidate;
             }
-            if (!Verify(file, sig))
-            {
-                try { File.Delete(file); } catch { }
-                throw new UpdateRejectedException("La firma de la actualización no es válida; no se instaló.");
-            }
-            return file;
+            return best;
         }
 
-        /// <summary>Firma ECDSA P-256 (DER en base64, como la produce openssl) del SHA-256 del archivo.</summary>
-        internal static bool Verify(string file, string signatureBase64)
+        private static string InstallerName(Version version) { return "Lazo-Setup-" + version.ToString(3) + ".exe"; }
+
+        internal static string DownloadInstaller(Version version, InstallerAsset installer)
         {
+            if (installer.Size <= 0 || installer.Size > MaxInstallerBytes ||
+                installer.Digest == null || !Regex.IsMatch(installer.Digest, @"\Asha256:[0-9a-fA-F]{64}\z"))
+                throw new UpdateRejectedException("GitHub no publicó un SHA-256 y tamaño válidos para el instalador.");
+
+            string name = InstallerName(version);
+            var url = new Uri("https://github.com/" + Repo + "/releases/download/" + TagPrefix + version.ToString(3) + "/" + name);
+            string folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "Lazo-update-" + Guid.NewGuid().ToString("N"));
+            string file = System.IO.Path.Combine(folder, name);
+            Directory.CreateDirectory(folder);
             try
             {
-                byte[] der = Convert.FromBase64String(signatureBase64.Trim());
-                byte[] raw = LazoCrypto.DerToP1363(der);
-                byte[] hash;
-                using (FileStream input = File.OpenRead(file)) hash = System.Security.Cryptography.SHA256.Create().ComputeHash(input);
-                return raw != null && LazoCrypto.Verify(LazoCrypto.FromHex(ReleaseKey), hash, raw);
+                using (HttpWebResponse response = Request(url))
+                using (Stream body = response.GetResponseStream())
+                using (FileStream output = new FileStream(file, FileMode.CreateNew, FileAccess.Write))
+                {
+                    byte[] buffer = new byte[65536];
+                    long received = 0;
+                    int read;
+                    while ((read = body.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        received += read;
+                        if (received > installer.Size) throw new UpdateRejectedException("El tamaño del instalador difiere del publicado.");
+                        output.Write(buffer, 0, read);
+                    }
+                    if (received != installer.Size) throw new UpdateRejectedException("La descarga del instalador está incompleta.");
+                }
+                using (SHA256 sha = SHA256.Create())
+                using (FileStream input = File.OpenRead(file))
+                {
+                    string digest = "sha256:" + BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "");
+                    if (!string.Equals(digest, installer.Digest, StringComparison.OrdinalIgnoreCase))
+                        throw new UpdateRejectedException("El SHA-256 del instalador difiere del publicado.");
+                }
+                return file;
             }
-            catch { return false; }
+            catch
+            {
+                DeleteFolder(folder);
+                throw;
+            }
         }
 
         private sealed class UpdateRejectedException : Exception
@@ -133,21 +187,40 @@ namespace Lazo
             public UpdateRejectedException(string message) : base(message) { }
         }
 
-        private static WebClient Client()
+        private static HttpWebResponse Request(Uri url)
         {
-            WebClient client = new WebClient();
-            client.Headers[HttpRequestHeader.UserAgent] = "Lazo";
-            client.Headers[HttpRequestHeader.Accept] = "application/vnd.github+json";
-            return client;
+            for (int hop = 0; hop < 6; hop++)
+            {
+                if (url.Scheme != Uri.UriSchemeHttps || !url.IsDefaultPort || url.UserInfo.Length != 0 ||
+                    (url.Host != "api.github.com" && url.Host != "github.com" &&
+                     url.Host != "objects.githubusercontent.com" && url.Host != "release-assets.githubusercontent.com"))
+                    throw new UpdateRejectedException("La descarga se redirigió fuera de GitHub.");
+
+                var request = (HttpWebRequest)WebRequest.Create(url);
+                request.AllowAutoRedirect = false;
+                request.UserAgent = "Lazo";
+                request.Accept = url.Host == "api.github.com" ? "application/vnd.github+json" : "application/octet-stream";
+                request.Timeout = 15000;
+                request.ReadWriteTimeout = 30000;
+                var response = (HttpWebResponse)request.GetResponse();
+                if (response.StatusCode == HttpStatusCode.OK) return response;
+                using (response)
+                {
+                    int code = (int)response.StatusCode;
+                    Uri target;
+                    if (code < 300 || code >= 400 || !Uri.TryCreate(url, response.Headers[HttpResponseHeader.Location], out target))
+                        throw new UpdateRejectedException("GitHub no respondió con una descarga válida.");
+                    url = target;
+                }
+            }
+            throw new UpdateRejectedException("GitHub devolvió demasiadas redirecciones.");
         }
 
-        private static bool Allowed(string url)
+        private static void DeleteFolder(string folder)
         {
-            Uri uri;
-            if (!Uri.TryCreate(url, UriKind.Absolute, out uri) || uri.Scheme != "https") return false;
-            string host = uri.Host;
-            return host == "github.com" || host == "objects.githubusercontent.com" ||
-                   host == "release-assets.githubusercontent.com" || host.EndsWith(".githubusercontent.com");
+            try { Directory.Delete(folder, true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
 
         private static string Path()

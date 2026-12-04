@@ -19,16 +19,18 @@ La interfaz usa Bahnschrift con respaldo en Segoe UI. Paneles, chat y cambios de
 
 ## Instalar y compartir
 
-Comparte **`dist/Lazo-Setup-0.6.1.exe`**. Es un solo archivo: contiene Lazo, crea accesos directos, registra la desinstalación en Configuración de Windows y configura dos reglas entrantes limitadas al perfil **Privado** y a la **subred local**. Solicita permisos de administrador. Puede iniciar con Windows si se deja marcada la opción del instalador.
+Comparte **`dist/Lazo-Setup-0.7.2.exe`**. Es un solo archivo: contiene Lazo, crea accesos directos, registra la desinstalación en Configuración de Windows y configura dos reglas entrantes limitadas al perfil **Privado** y a la **subred local**. Solicita permisos de administrador. Puede iniciar con Windows si se deja marcada la opción del instalador.
 
 1. Cierra cualquier copia anterior de Lazo desde el icono de la bandeja.
-2. Ejecuta `Lazo-Setup-0.6.1.exe` y acepta el aviso de Windows.
+2. Ejecuta `Lazo-Setup-0.7.2.exe` y acepta el aviso de Windows.
 3. Abre Lazo desde el menú Inicio. Repite la instalación en el otro equipo.
 4. Asegúrate de que ambos equipos estén en una red marcada como **Privada** en Windows.
 
 El instalador no tiene firma digital. Windows puede mostrar **Editor desconocido** o SmartScreen al compartirlo fuera de este equipo. Para distribuirlo sin esa advertencia hace falta firmarlo con un certificado de código de confianza. No se incluye ningún certificado ni clave privada en el proyecto.
 
 También puede generarse un paquete portable con `scripts/package.ps1`, pero el instalador es la opción recomendada.
+
+Desde la versión 0.7.2, **Verificar actualizaciones** busca publicaciones estables `windows-vX.Y.Z` con el instalador `Lazo-Setup-X.Y.Z.exe`. Antes de ejecutarlo, compara su SHA-256 con el que publica GitHub. Si tienes Classic 0.6.1 o anterior, instala 0.7.2 una vez para entrar en el canal de Windows.
 
 ## Usar
 
@@ -48,7 +50,7 @@ Sección de herramientas de trabajo (ícono de llave). Hoy:
 
 - **Formatos de salida del conversor**: además de `.rcp` y `.rcs` (que solo escribe ReCap), Lazo mismo escribe **LAS, XYZ, PTS y CSV** desde LAS, LAZ y E57, con reducción de puntos por celdas. Al escribir la distancia de reducción aparece una **vista previa** con la zona de la nube tal cual y reducida (planta o frente; zona de inicio, medio o final del archivo). Es aproximada para ReCap.
 - **Xpace**: dónde se va el espacio en disco, al estilo de TreeSize. Analiza una unidad o carpeta en paralelo, sin administrador y sin leer el contenido de los archivos, y muestra un mapa de árbol (clic para entrar en una carpeta), la lista por carpetas, los archivos más grandes y los tipos de archivo. Tamaño lógico, como el Explorador; no sigue enlaces.
-- **GNSS · TPS a RINEX** (Windows, disponible en el código de `main`): selecciona o arrastra observaciones `.tps` de Topcon. Lazo muestra inicio y fin, intervalo, épocas y huecos, y compara los horarios de varios archivos en una línea de tiempo. Puedes elegir el nombre y la carpeta de salida para guardar los RINEX. Classic incluye TPS2RIN 1.40 de Topcon y realiza la conversión localmente. Consulta el [aviso de terceros](assets/tps2rin-LEEME.txt).
+- **GNSS · TPS a RINEX** (Windows): selecciona o arrastra observaciones `.tps` de Topcon. Lazo muestra inicio y fin, intervalo, épocas y huecos, y compara los horarios de varios archivos en una línea de tiempo. Puedes elegir el nombre y la carpeta de salida para guardar los RINEX. Classic incluye TPS2RIN 1.40 de Topcon y realiza la conversión localmente. Consulta el [aviso de terceros](assets/tps2rin-LEEME.txt).
 
 ## Chat: borrar, grupos e historial
 
