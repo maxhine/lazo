@@ -144,7 +144,7 @@ namespace Lazo
                     Interlocked.Exchange(ref _key, 1);
                     Say(peer.Name + " está viendo tu pantalla");
                 }
-                catch (Exception ex) { Say(ex.Message); }
+                catch (Exception ex) { DiagLog.Error("transmisión: no se pudo conectar con quien va a mirar", ex); Say(ex.Message); }
                 finally
                 {
                     Interlocked.Decrement(ref _pending);
@@ -304,7 +304,7 @@ namespace Lazo
             foreach (Action work in _control.GetConsumingEnumerable())
             {
                 try { work(); }
-                catch (Exception ex) { Debug.WriteLine("Lazo control: " + ex.Message); }
+                catch (Exception ex) { DiagLog.Error("control remoto: falló una acción del hilo de control", ex); }
             }
         }
 
@@ -413,7 +413,7 @@ namespace Lazo
                     else break;
                 }
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Error("transmisión: se cortó el canal de vuelta de quien mira", ex); }
             finally
             {
                 Post(() =>
@@ -436,7 +436,7 @@ namespace Lazo
         {
             if (Interlocked.Exchange(ref viewer.LeftNotified, 1) == 1) return;
             Action left = viewer.OnLeft;
-            if (left != null) { try { left(); } catch { } }
+            if (left != null) { try { left(); } catch (Exception ex) { DiagLog.Error("transmisión: aviso de salida de quien mira", ex); } }
         }
 
         // ── Ajustar la resolución del monitor compartido al tamaño de la ventana de quien mira ('Z') ──
@@ -646,7 +646,7 @@ namespace Lazo
                     }
                 }
             }
-            catch (Exception ex) { Say("Se detuvo la transmisión: " + ex.Message); }
+            catch (Exception ex) { DiagLog.Write("transmisión: se detuvo por un error: " + ex); Say("Se detuvo la transmisión: " + ex.Message); }
             finally
             {
                 _running = false;
@@ -719,8 +719,9 @@ namespace Lazo
         private void WriteTo(Viewer viewer, byte[] buffer, int length)
         {
             try { lock (viewer.WriteLock) { viewer.Stream.Write(buffer, 0, length); viewer.Stream.Flush(); } }
-            catch
+            catch (Exception ex)
             {
+                DiagLog.Error("transmisión: no se pudo enviar a quien mira (se le desconecta)", ex);
                 bool removed;
                 lock (_lock) removed = _viewers.Remove(viewer);
                 viewer.Connection.Dispose();
@@ -854,6 +855,7 @@ namespace Lazo
             }
             catch (Exception ex)
             {
+                if (!_closed) DiagLog.Error("visor: la transmisión terminó con error", ex);
                 if (!_closed) reason = ex is IOException || ex is EndOfStreamException ? "Se perdió la conexión." : "Error: " + ex.Message;
             }
             finally
