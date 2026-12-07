@@ -20,8 +20,10 @@ namespace Lazo
     /// <summary>
     /// Transmisión de pantalla hacia uno o varios compañeros, por el canal cifrado LAZO3 (docs/protocolo-seguro.md).
     /// Emisor → visor: 'S' ancho alto · 'F' cursorX cursorY n [x y w h len jpeg]… · 'K' · 'E' ·
-    /// 'H' versión · 'P' permisos · 'D' rechazo · 'A' len trazo · 'M' len puntero de otro visor (v2).
-    /// Visor → emisor: 'H' versión · 'R' permiso · 'A' len trazo · 'I' entrada · 'M' visible x y (v2) · 'Z' ancho alto (v3).
+    /// 'H' versión · 'P' permisos · 'D' rechazo · 'A' len trazo · 'M' len puntero de otro visor (v2) ·
+    /// 'V' cursorX cursorY clave len H.264 (v4, solo a quien pidió vídeo con 'C').
+    /// Visor → emisor: 'H' versión · 'R' permiso · 'A' len trazo · 'I' entrada · 'M' visible x y (v2) · 'Z' ancho alto (v3) ·
+    /// 'C' capacidades (v4: bit 0 = decodifica H.264; repetirlo pide un fotograma clave).
     /// Los paquetes 'M' solo se cruzan cuando los dos lados saludaron con la versión 2 o superior; 'Z' (ajustar la
     /// resolución del monitor al tamaño de la ventana de quien mira, 0 0 = restaurar) con la 3 o superior.
     /// El ritmo lo marca el receptor más lento: no hay colas, así que la latencia se mantiene mínima.
@@ -40,6 +42,10 @@ namespace Lazo
             /// <summary>Versión del canal de retorno con la que saludó; desde la 2 entiende punteros.</summary>
             public volatile byte Version;
             public bool PointerShown;
+            /// <summary>Pidió vídeo H.264 con 'C' (versión 4 o superior).</summary>
+            public volatile bool Video;
+            /// <summary>Ya recibió un fotograma clave; hasta entonces no se le envían los demás.</summary>
+            public volatile bool VideoStarted;
             public readonly HashSet<byte> Asked = new HashSet<byte>();
             /// <summary>Entró con la contraseña de control remoto: ya tiene todos los permisos y no hay que preguntar.</summary>
             public bool Remote;
@@ -48,7 +54,9 @@ namespace Lazo
             public int LeftNotified;
         }
 
-        public const byte BackChannelVersion = 3;
+        public const byte BackChannelVersion = 4;
+        /// <summary>Primera versión del canal de retorno con vídeo H.264 ('C' y 'V').</summary>
+        public const byte VideoVersion = 4;
         /// <summary>Primera versión del canal de retorno que entiende «ajustar la resolución» ('Z').</summary>
         public const byte ResolutionVersion = 3;
         /// <summary>Primera versión del canal de retorno con punteros colaborativos ('M').</summary>
@@ -410,6 +418,18 @@ namespace Lazo
                         int wantWidth = reader.ReadUInt16(), wantHeight = reader.ReadUInt16();
                         Post(() => ApplyResolution(viewer, wantWidth, wantHeight));
                     }
+                    else if (type == (byte)'C')
+                    {
+                        bool wantsVideo = (reader.ReadByte() & 1) != 0;
+                        Post(() =>
+                        {
+                            if (viewer.Version < VideoVersion) return;
+                            if (wantsVideo != viewer.Video) DiagLog.Write("transmisión: " + viewer.Name + (wantsVideo ? " pide vídeo H.264" : " vuelve a JPEG"));
+                            viewer.VideoStarted = false;
+                            viewer.Video = wantsVideo;
+                            Interlocked.Exchange(ref _key, 1);
+                        });
+                    }
                     else break;
                 }
             }
@@ -530,22 +550,38 @@ namespace Lazo
         private int _failedCaptures;
         private volatile bool _captureDead;
         private volatile bool _sourceGone;
+        /// <summary>Pide al hilo de captura una copia de la imagen aunque no haya cambiado (para afinar el vídeo).</summary>
+        private int _forceFrame;
+        /// <summary>Valor que el hilo de captura publica para un búfer sin imagen nueva: solo vale su cursor.</summary>
+        private const int StaleSlot = 2;
+        /// <summary>Tras un cambio, cuántas veces se recodifica la imagen quieta para que el vídeo quede nítido.</summary>
+        private const int RefinePasses = 3;
 
         // Captura y codificación van en hilos distintos con doble búfer: mientras se codifica un fotograma
-        // ya se está capturando el siguiente. La captura queda sincronizada con el refresco de Windows.
+        // ya se está capturando el siguiente. Con Desktop Duplication la captura espera a que Windows tenga un
+        // cambio; con GDI se sondea. Quien mira con un Lazo que decodifica H.264 recibe vídeo ('V'); los demás,
+        // bloques JPEG ('F') como siempre. Cada parte se codifica solo si alguien la necesita.
         private void Loop()
         {
             Native.EnterPerMonitorDpi();
             timeBeginPeriod(1);
+            VideoSupport.Probe();
             FrameCapturer[] slots = null;
+            DuplicationSource duplication = Source.IsWindow ? null : new DuplicationSource(Source);
             SemaphoreSlim[] free = { new SemaphoreSlim(1), new SemaphoreSlim(1) };
             System.Collections.Concurrent.BlockingCollection<int> ready = new System.Collections.Concurrent.BlockingCollection<int>(1);
             Thread grabber = null;
             TileEncoder encoder = new TileEncoder();
+            ChangeDetector detector = new ChangeDetector();
+            H264Encoder video = null;
+            bool videoWasOn = false, refreshing = false;
+            long videoKeyAsked = -1, videoRetryAt = 0;
+            int videoFailures = 0;
+            int refine = 0, lastWidth = 0, lastHeight = 0;
             try
             {
                 DiagLog.Write("transmisión: bucle iniciado, fuente " + Source.Width + "x" + Source.Height + (Source.IsWindow ? " (ventana)" : " (pantalla)"));
-                slots = new[] { new FrameCapturer(Source), new FrameCapturer(Source) };
+                slots = new[] { new FrameCapturer(Source, duplication), new FrameCapturer(Source, duplication) };
                 grabber = new Thread(() => Grab(slots, free, ready)) { IsBackground = true, Name = "Lazo capture", Priority = ThreadPriority.AboveNormal };
                 grabber.Start();
                 Stopwatch clock = Stopwatch.StartNew();
@@ -554,10 +590,12 @@ namespace Lazo
                 bool hadViewer = false;
                 MemoryStream packet = new MemoryStream(1 << 20);
                 BinaryWriter writer = new BinaryWriter(packet);
+                MemoryStream videoPacket = new MemoryStream(1 << 18);
+                BinaryWriter videoWriter = new BinaryWriter(videoPacket);
                 while (_running)
                 {
-                    int index;
-                    bool got = ready.TryTake(out index, 100);
+                    int posted;
+                    bool got = ready.TryTake(out posted, 100);
                     long start = clock.ElapsedMilliseconds;
                     Viewer[] targets;
                     lock (_lock) targets = _viewers.ToArray();
@@ -570,7 +608,7 @@ namespace Lazo
                     }
                     if (targets.Length == 0)
                     {
-                        if (got && index >= 0) free[index].Release();
+                        if (got && posted >= 0) free[posted & 1].Release();
                         if (Pending == 0 && (hadViewer || start > 1500))
                         {
                             Say(hadViewer ? "Nadie está viendo; se detuvo la transmisión." : "Nadie aceptó la invitación.");
@@ -579,59 +617,183 @@ namespace Lazo
                         continue;
                     }
                     hadViewer = true;
-                    if (!got || index < 0)
+                    if (!got || posted < 0)
                     {
                         if (start - lastSend > 1000) { Send(targets, new[] { (byte)'K' }, 1); lastSend = start; }
                         continue;
                     }
+                    int index = posted & 1;
+                    bool fresh = posted < StaleSlot;
                     FrameCapturer capture = slots[index];
-                    int cursorX = capture.CursorX, cursorY = capture.CursorY, width = capture.Width, height = capture.Height;
-                    bool key = Interlocked.Exchange(ref _key, 0) == 1 || width != encoder.Width || height != encoder.Height;
-                    List<EncodedTile> tiles;
-                    try { tiles = encoder.Encode(capture, key); }
-                    finally { free[index].Release(); }
-                    work += clock.ElapsedMilliseconds - start;
-                    captures++;
+                    int cursorX = capture.CursorX, cursorY = capture.CursorY;
                     bool moved = cursorX != lastX || cursorY != lastY;
-                    if (!_loggedFrame && (tiles.Count > 0 || key))
+
+                    // Tras un fallo del codificador se reintenta a los 10 s; al tercero, JPEG hasta el final.
+                    bool videoOn = VideoSupport.EncodeReady && videoFailures < 3 && start >= videoRetryAt;
+                    if (videoOn != videoWasOn)
                     {
-                        _loggedFrame = true;
-                        DiagLog.Write("transmisión: primer fotograma " + width + "x" + height + " con " + tiles.Count + " bloques para " + targets.Length + " visor(es)");
+                        videoWasOn = videoOn;
+                        // Quien pidió vídeo antes de que se comprobara el equipo empieza ahora con un fotograma clave.
+                        if (videoOn && targets.Any(v => v.Video)) Interlocked.Exchange(ref _key, 1);
                     }
-                    if (tiles.Count > 0 || moved || key)
+                    Viewer[] videoTargets = videoOn ? targets.Where(v => v.Video).ToArray() : new Viewer[0];
+                    Viewer[] tileTargets = videoOn ? targets.Where(v => !v.Video).ToArray() : targets;
+
+                    if (!fresh)
                     {
-                        packet.SetLength(0);
-                        if (key)
+                        // Sin imagen nueva: solo el cursor, y si el vídeo acaba de quedarse quieto, una pasada para afinarlo.
+                        free[index].Release();
+                        if (moved)
                         {
-                            writer.Write((byte)'S');
-                            writer.Write(width);
-                            writer.Write(height);
+                            byte[] pointer = CursorPacket(cursorX, cursorY);
+                            Send(targets, pointer, pointer.Length);
+                            lastSend = clock.ElapsedMilliseconds;
+                            lastX = cursorX;
+                            lastY = cursorY;
                         }
-                        writer.Write((byte)'F');
-                        writer.Write(cursorX);
-                        writer.Write(cursorY);
-                        writer.Write(tiles.Count);
-                        foreach (EncodedTile tile in tiles)
+                        else if (start - lastSend > 1000) { Send(targets, new[] { (byte)'K' }, 1); lastSend = start; }
+                        if (refine > 0 && !refreshing && videoTargets.Length > 0 && start - lastChange > 120)
                         {
-                            writer.Write((ushort)tile.X);
-                            writer.Write((ushort)tile.Y);
-                            writer.Write((ushort)tile.W);
-                            writer.Write((ushort)tile.H);
-                            writer.Write(tile.Jpeg.Length);
-                            writer.Write(tile.Jpeg);
+                            refine--;
+                            refreshing = true;
+                            Interlocked.Exchange(ref _forceFrame, 1);
                         }
-                        writer.Flush();
-                        Send(targets, packet.GetBuffer(), (int)packet.Length);
-                        bytes += packet.Length;
-                        lastSend = clock.ElapsedMilliseconds;
-                        lastX = cursorX;
-                        lastY = cursorY;
-                        if (tiles.Count > 0) { frames++; lastChange = lastSend; }
                     }
-                    else if (start - lastSend > 1000)
+                    else
                     {
-                        Send(targets, new[] { (byte)'K' }, 1);
-                        lastSend = start;
+                        int width = capture.Width, height = capture.Height;
+                        bool key = Interlocked.Exchange(ref _key, 0) == 1 || width != lastWidth || height != lastHeight;
+                        bool refresh = refreshing;
+                        refreshing = false;
+                        lastWidth = width;
+                        lastHeight = height;
+                        List<EncodedTile> tiles = null;
+                        List<VideoUnit> units = null;
+                        bool changed;
+                        try
+                        {
+                            if (tileTargets.Length > 0) tiles = encoder.Encode(capture, key);
+                            // Desktop Duplication solo entrega imagen cuando algo cambió; con GDI hay que compararla.
+                            changed = key || refresh || capture.Duplicated || (tiles != null ? tiles.Count > 0 : videoTargets.Length > 0 && detector.Changed(capture.Bits, capture.Stride, width, height));
+                            // Con GDI siempre hay imagen: la pasada para afinar el vídeo quieto se hace aquí.
+                            if (!changed && refine > 0 && videoTargets.Length > 0 && start - lastChange > 120) { refine--; changed = refresh = true; }
+                            if (videoTargets.Length > 0 && changed)
+                            {
+                                try
+                                {
+                                    if (video != null && (video.Width != width || video.Height != height || video.NeedsRestart || videoKeyAsked >= 0 && start - videoKeyAsked > 1500))
+                                    {
+                                        video.Dispose();
+                                        video = null;
+                                    }
+                                    if (video == null)
+                                    {
+                                        video = H264Encoder.Create(width, height, 60);
+                                        videoKeyAsked = -1;
+                                        DiagLog.Write("transmisión: vídeo H.264 " + width + "x" + height + " con " + video.Name + (video.Hardware ? " (GPU)" : " (software)") + ", " + H264Encoder.Bitrate(width, height, 60) / 1000000 + " Mb/s");
+                                    }
+                                    bool waiting = videoTargets.Any(v => !v.VideoStarted);
+                                    bool wantKey = key || waiting && videoKeyAsked < 0;
+                                    long time = (long)(clock.Elapsed.TotalMilliseconds * 10000);
+                                    units = video.Encode(capture.Bits, capture.Stride, wantKey, time);
+                                    if (video.NeedsRestart)
+                                    {
+                                        video.Dispose();
+                                        video = H264Encoder.Create(width, height, 60);
+                                        units = video.Encode(capture.Bits, capture.Stride, true, time);
+                                    }
+                                    if (units.Any(u => u.Key)) videoKeyAsked = -1;
+                                    else if (wantKey && videoKeyAsked < 0) videoKeyAsked = start;
+                                    if (!refresh) refine = RefinePasses;
+                                }
+                                catch (Exception ex)
+                                {
+                                    // El vídeo falló: todos vuelven a recibir bloques JPEG, empezando por la imagen completa.
+                                    DiagLog.Write("transmisión: se deja el vídeo H.264 y se sigue con JPEG: " + ex.Message);
+                                    videoFailures++;
+                                    videoRetryAt = start + 10000;
+                                    if (video != null) video.Dispose();
+                                    video = null;
+                                    units = null;
+                                    foreach (Viewer v in videoTargets) v.VideoStarted = false;
+                                    Interlocked.Exchange(ref _key, 1);
+                                }
+                            }
+                        }
+                        finally { free[index].Release(); }
+                        work += clock.ElapsedMilliseconds - start;
+                        captures++;
+                        int tileCount = tiles == null ? 0 : tiles.Count;
+                        int unitCount = units == null ? 0 : units.Count;
+                        if (!_loggedFrame && (tileCount > 0 || unitCount > 0 || key))
+                        {
+                            _loggedFrame = true;
+                            DiagLog.Write("transmisión: primer fotograma " + width + "x" + height + (capture.Duplicated ? " (Desktop Duplication)" : " (GDI)") +
+                                          " con " + tileCount + " bloques y " + unitCount + " unidades de vídeo para " + targets.Length + " visor(es)");
+                        }
+                        bool sent = false;
+                        if (tileTargets.Length > 0 && (tileCount > 0 || moved || key))
+                        {
+                            packet.SetLength(0);
+                            if (key)
+                            {
+                                writer.Write((byte)'S');
+                                writer.Write(width);
+                                writer.Write(height);
+                            }
+                            writer.Write((byte)'F');
+                            writer.Write(cursorX);
+                            writer.Write(cursorY);
+                            writer.Write(tileCount);
+                            if (tiles != null)
+                                foreach (EncodedTile tile in tiles)
+                                {
+                                    writer.Write((ushort)tile.X);
+                                    writer.Write((ushort)tile.Y);
+                                    writer.Write((ushort)tile.W);
+                                    writer.Write((ushort)tile.H);
+                                    writer.Write(tile.Jpeg.Length);
+                                    writer.Write(tile.Jpeg);
+                                }
+                            writer.Flush();
+                            Send(tileTargets, packet.GetBuffer(), (int)packet.Length);
+                            bytes += packet.Length;
+                            sent = true;
+                        }
+                        if (videoTargets.Length > 0 && (unitCount > 0 || moved || key))
+                        {
+                            // Quien aún no recibió un fotograma clave lo espera: antes no podría decodificar nada.
+                            int firstKey = units == null ? -1 : units.FindIndex(u => u.Key);
+                            byte[] all = VideoPacket(videoPacket, videoWriter, key, width, height, cursorX, cursorY, units, 0);
+                            byte[] fromKey = firstKey > 0 ? VideoPacket(videoPacket, videoWriter, key, width, height, cursorX, cursorY, units, firstKey) : firstKey == 0 ? all : null;
+                            byte[] bare = null;
+                            foreach (Viewer v in videoTargets)
+                            {
+                                byte[] data;
+                                if (v.VideoStarted) data = all;
+                                else if (fromKey != null) { data = fromKey; v.VideoStarted = true; }
+                                else data = bare ?? (bare = VideoPacket(videoPacket, videoWriter, key, width, height, cursorX, cursorY, null, 0));
+                                WriteTo(v, data, data.Length);
+                            }
+                            bytes += all.Length;
+                            sent = true;
+                        }
+                        if (sent)
+                        {
+                            lastSend = clock.ElapsedMilliseconds;
+                            lastX = cursorX;
+                            lastY = cursorY;
+                            if (tileCount > 0 || unitCount > 0)
+                            {
+                                frames++;
+                                if (!refresh) lastChange = lastSend;
+                            }
+                        }
+                        else if (start - lastSend > 1000)
+                        {
+                            Send(targets, new[] { (byte)'K' }, 1);
+                            lastSend = start;
+                        }
                     }
                     long now = clock.ElapsedMilliseconds;
                     // 60 fps mientras hay movimiento; si todo está quieto, se sondea con menos frecuencia.
@@ -656,7 +818,10 @@ namespace Lazo
                 if (grabber != null) grabber.Join(2000);
                 timeEndPeriod(1);
                 if (slots != null) foreach (FrameCapturer slot in slots) if (slot != null) slot.Dispose();
+                if (duplication != null && (grabber == null || !grabber.IsAlive)) duplication.Dispose();
                 encoder.Dispose();
+                detector.Dispose();
+                if (video != null) video.Dispose();
                 Viewer[] rest;
                 lock (_lock) { rest = _viewers.ToArray(); _viewers.Clear(); }
                 foreach (Viewer viewer in rest)
@@ -669,6 +834,47 @@ namespace Lazo
             }
         }
 
+        /// <summary>'F' sin bloques: solo mueve el cursor. Lo entienden todas las versiones.</summary>
+        private static byte[] CursorPacket(int x, int y)
+        {
+            byte[] packet = new byte[13];
+            packet[0] = (byte)'F';
+            BitConverter.GetBytes(x).CopyTo(packet, 1);
+            BitConverter.GetBytes(y).CopyTo(packet, 5);
+            return packet;
+        }
+
+        /// <summary>['S' ancho alto] y una 'V' por unidad desde <paramref name="from"/>; sin unidades, un 'F' con el cursor.</summary>
+        private static byte[] VideoPacket(MemoryStream stream, BinaryWriter writer, bool key, int width, int height, int cursorX, int cursorY, List<VideoUnit> units, int from)
+        {
+            stream.SetLength(0);
+            if (key)
+            {
+                writer.Write((byte)'S');
+                writer.Write(width);
+                writer.Write(height);
+            }
+            if (units == null || from >= units.Count)
+            {
+                writer.Write((byte)'F');
+                writer.Write(cursorX);
+                writer.Write(cursorY);
+                writer.Write(0);
+            }
+            else
+                for (int i = from; i < units.Count; i++)
+                {
+                    writer.Write((byte)'V');
+                    writer.Write(cursorX);
+                    writer.Write(cursorY);
+                    writer.Write((byte)(units[i].Key ? 1 : 0));
+                    writer.Write(units[i].Data.Length);
+                    writer.Write(units[i].Data);
+                }
+            writer.Flush();
+            return stream.ToArray();
+        }
+
         private void Grab(FrameCapturer[] slots, SemaphoreSlim[] free, System.Collections.Concurrent.BlockingCollection<int> ready)
         {
             Native.EnterPerMonitorDpi();
@@ -678,13 +884,17 @@ namespace Lazo
             {
                 long start = clock.ElapsedMilliseconds;
                 if (!free[i].Wait(200)) continue;
-                bool ok;
+                bool ok, fresh = false, duplicated = false;
                 try
                 {
                     if (!slots[i].Alive) { _sourceGone = true; free[i].Release(); return; }
+                    bool force = Volatile.Read(ref _key) == 1 | Interlocked.Exchange(ref _forceFrame, 0) == 1;
                     long t0 = clock.ElapsedMilliseconds;
-                    ok = slots[i].Capture();
-                    CaptureMs = CaptureMs * 0.9 + (clock.ElapsedMilliseconds - t0) * 0.1;
+                    ok = slots[i].Capture(_idle ? 40 : 16, force);
+                    fresh = ok && slots[i].Fresh;
+                    duplicated = ok && slots[i].Duplicated;
+                    // Con Desktop Duplication Capture incluye la espera del cambio: se cuenta solo la copia.
+                    if (fresh) CaptureMs = CaptureMs * 0.9 + (duplicated ? slots[i].DuplicationMs : clock.ElapsedMilliseconds - t0) * 0.1;
                 }
                 catch (Exception ex) { ok = false; if (_failedCaptures == 0) DiagLog.Write("captura: excepción " + ex.GetType().Name + ": " + ex.Message); }
                 if (!ok)
@@ -699,9 +909,12 @@ namespace Lazo
                 }
                 else if (_failedCaptures > 0) { DiagLog.Write("captura: volvió a funcionar tras " + _failedCaptures + " fallos"); _failedCaptures = 0; }
                 bool posted = false;
-                while (_running && !posted) posted = ready.TryAdd(ok ? i : -1, 200);
+                int value = !ok ? -1 : fresh ? i : i + StaleSlot;
+                while (_running && !posted) posted = ready.TryAdd(value, 200);
                 if (!posted) { if (ok) free[i].Release(); return; }
-                if (ok) i ^= 1;
+                if (fresh) i ^= 1;
+                // Desktop Duplication ya esperó el cambio dentro de Capture; tras una imagen nueva se mantiene el tope de ~60 fps.
+                if (duplicated && !fresh) continue;
                 int interval = !ok ? 80 : _idle ? 40 : 15;
                 int rest = interval - (int)(clock.ElapsedMilliseconds - start);
                 if (rest > 0) Thread.Sleep(rest);
@@ -783,6 +996,10 @@ namespace Lazo
             // Las versiones anteriores ignoran el saludo; solo si responden se ofrecen dibujar y controlar.
             back.Send(new[] { (byte)'H', ScreenShareSession.BackChannelVersion });
             string reason = "La transmisión terminó.";
+            H264Decoder decoder = null;
+            byte[] videoFrame = null;
+            bool videoAsked = false, waitingKey = true;
+            int videoFailures = 0;
             try
             {
                 BinaryReader reader = new BinaryReader(new BufferedStream(network, 1 << 18));
@@ -796,6 +1013,12 @@ namespace Lazo
                     {
                         byte version = reader.ReadByte();
                         ui.BeginInvoke((Action)(() => _window.BackChannelReady(version)));
+                        if (version >= ScreenShareSession.VideoVersion && !videoAsked)
+                        {
+                            // Se pide vídeo solo si este equipo sabe decodificarlo; si no, se sigue con JPEG.
+                            videoAsked = true;
+                            VideoSupport.Probe().ContinueWith(t => { if (!_closed && VideoSupport.DecodeReady) back.Send(new[] { (byte)'C', (byte)1 }); });
+                        }
                         continue;
                     }
                     if (type == (byte)'M')
@@ -832,6 +1055,43 @@ namespace Lazo
                         ui.Invoke((Action)(() => _window.Resize(w, h)), DispatcherPriority.Render);
                         continue;
                     }
+                    if (type == (byte)'V')
+                    {
+                        int vx = reader.ReadInt32(), vy = reader.ReadInt32();
+                        bool key = (reader.ReadByte() & 1) != 0;
+                        int length = reader.ReadInt32();
+                        if (length < 0 || length > 64 * 1024 * 1024) throw new InvalidDataException("Vídeo no válido.");
+                        byte[] unit = reader.ReadBytes(length);
+                        if (unit.Length != length) throw new EndOfStreamException();
+                        if (width == 0) continue;
+                        bool shown = false;
+                        if (key || !waitingKey)
+                        {
+                            try
+                            {
+                                if (decoder == null) decoder = new H264Decoder();
+                                if (videoFrame == null || videoFrame.Length != width * height * 4) videoFrame = new byte[width * height * 4];
+                                shown = decoder.Decode(unit, videoFrame, width, height);
+                                waitingKey = false;
+                            }
+                            catch (Exception ex)
+                            {
+                                if (ex is IOException) throw;
+                                // Se descarta el decodificador y se pide un fotograma clave; a la tercera, se vuelve a JPEG.
+                                videoFailures++;
+                                DiagLog.Write("visor: error al decodificar vídeo (" + videoFailures + "): " + ex.Message);
+                                if (decoder != null) decoder.Dispose();
+                                decoder = null;
+                                waitingKey = true;
+                                back.Send(new[] { (byte)'C', (byte)(videoFailures < 3 ? 1 : 0) });
+                            }
+                        }
+                        ScreenViewerView.Patch[] patch = shown
+                            ? new[] { new ScreenViewerView.Patch { X = 0, Y = 0, W = width, H = height, Pixels = videoFrame } }
+                            : new ScreenViewerView.Patch[0];
+                        ui.Invoke((Action)(() => _window.Apply(patch, vx, vy, shown)), DispatcherPriority.Render);
+                        continue;
+                    }
                     if (type != (byte)'F') throw new InvalidDataException("Paquete desconocido.");
                     int cx = reader.ReadInt32(), cy = reader.ReadInt32(), count = reader.ReadInt32();
                     if (count < 0 || count > 40000) throw new InvalidDataException("Fotograma no válido.");
@@ -847,7 +1107,7 @@ namespace Lazo
                         if (jpegs[i].Length != length) throw new EndOfStreamException();
                         tiles[i] = new Decoded { X = x, Y = y, W = w, H = h };
                     }
-                    Parallel.For(0, count, i => tiles[i].Pixels = Decode(jpegs[i], tiles[i].W, tiles[i].H));
+                    Parallel.For(0, count, i => tiles[i].Pixels = DecodeTile(jpegs[i], tiles[i].W, tiles[i].H));
                     ui.Invoke((Action)(() => _window.Apply(tiles.Select(t => new ScreenViewerView.Patch { X = t.X, Y = t.Y, W = t.W, H = t.H, Pixels = t.Pixels }).ToArray(), cx, cy, count > 0)),
                         DispatcherPriority.Render);
                 }
@@ -859,6 +1119,7 @@ namespace Lazo
             finally
             {
                 back.Close();
+                if (decoder != null) decoder.Dispose();
                 if (!_closed)
                 {
                     string text = reason;
@@ -867,7 +1128,7 @@ namespace Lazo
             }
         }
 
-        private static byte[] Decode(byte[] jpeg, int w, int h)
+        internal static byte[] DecodeTile(byte[] jpeg, int w, int h)
         {
             byte[] pixels = new byte[w * h * 4];
             using (MemoryStream input = new MemoryStream(jpeg))
