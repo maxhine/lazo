@@ -24,8 +24,6 @@ final class Prefs: ObservableObject {
     @Published var accent: String { didSet { d.set(accent, forKey: "accent") } }
     @Published var liquidGlass: Bool { didSet { d.set(liquidGlass, forKey: "glass") } }
     @Published var updates: Bool { didSet { d.set(updates, forKey: "updates") } }
-    /// Al controlar otro equipo, ajustar su resolución al tamaño de la ventana (si ese equipo lo permite).
-    @Published var autoFit: Bool { didSet { d.set(autoFit, forKey: "autoFit") } }
     /// Ocultar la ventana al hacer clic fuera de ella (por defecto sí). Apagado, solo se cierra con Esc, × o el atajo.
     @Published var closeOnClickOutside: Bool { didSet { d.set(closeOnClickOutside, forKey: "closeOutside") } }
     @Published var chatBanner: Bool { didSet { d.set(chatBanner, forKey: "chatBanner") } }
@@ -39,7 +37,6 @@ final class Prefs: ObservableObject {
         accent = d.string(forKey: "accent") ?? ""
         liquidGlass = d.object(forKey: "glass") as? Bool ?? false
         updates = d.object(forKey: "updates") as? Bool ?? true
-        autoFit = d.object(forKey: "autoFit") as? Bool ?? true
         closeOnClickOutside = d.object(forKey: "closeOutside") as? Bool ?? true
         chatBanner = d.object(forKey: "chatBanner") as? Bool ?? false
         if let data = try? Data(contentsOf: Paths.file("profile.jpg")), data.count <= 12000 { photo = data.base64EncodedString() }

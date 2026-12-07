@@ -21,9 +21,9 @@ namespace Lazo
     /// Transmisión de pantalla hacia uno o varios compañeros, por el canal cifrado LAZO3 (docs/protocolo-seguro.md).
     /// Emisor → visor: 'S' ancho alto · 'F' cursorX cursorY n [x y w h len jpeg]… · 'K' · 'E' ·
     /// 'H' versión · 'P' permisos · 'D' rechazo · 'A' len trazo · 'M' len puntero de otro visor (v2).
-    /// Visor → emisor: 'H' versión · 'R' permiso · 'A' len trazo · 'I' entrada · 'M' visible x y (v2) · 'Z' ancho alto (v3).
-    /// Los paquetes 'M' solo se cruzan cuando los dos lados saludaron con la versión 2 o superior; 'Z' (ajustar la
-    /// resolución del monitor al tamaño de la ventana de quien mira, 0 0 = restaurar) con la 3 o superior.
+    /// Visor → emisor: 'H' versión · 'R' permiso · 'A' len trazo · 'I' entrada · 'M' visible x y (v2).
+    /// Los paquetes 'M' solo se cruzan cuando los dos lados saludaron con la versión 2 o superior. Lazo ya no cambia la
+    /// resolución del monitor de quien comparte: el 'Z' que mandan visores antiguos se lee y se descarta.
     /// El ritmo lo marca el receptor más lento: no hay colas, así que la latencia se mantiene mínima.
     /// </summary>
     internal sealed class ScreenShareSession
@@ -49,8 +49,6 @@ namespace Lazo
         }
 
         public const byte BackChannelVersion = 3;
-        /// <summary>Primera versión del canal de retorno que entiende «ajustar la resolución» ('Z').</summary>
-        public const byte ResolutionVersion = 3;
         /// <summary>Primera versión del canal de retorno con punteros colaborativos ('M').</summary>
         public const byte PointerVersion = 2;
 
@@ -255,7 +253,7 @@ namespace Lazo
             if ((granted & SharePermission.Control) == 0) granted = (byte)(granted & ~SharePermission.FullControl);
             bool hadControl = (viewer.Granted & SharePermission.Control) != 0;
             viewer.Granted = granted;
-            if (hadControl && (granted & SharePermission.Control) == 0) { _injector.ReleaseAll(); RestoreResolutionIfNoController(); }
+            if (hadControl && (granted & SharePermission.Control) == 0) _injector.ReleaseAll();
             if ((granted & (SharePermission.Draw | SharePermission.Control)) == 0) Pointer(viewer, false, 0, 0);
             Write(viewer, new[] { (byte)'P', granted });
             Raise(Changed);
@@ -407,8 +405,9 @@ namespace Lazo
                     }
                     else if (type == (byte)'Z')
                     {
-                        int wantWidth = reader.ReadUInt16(), wantHeight = reader.ReadUInt16();
-                        Post(() => ApplyResolution(viewer, wantWidth, wantHeight));
+                        // Visores antiguos piden ajustar la resolución: se consume y se ignora, el monitor no se toca.
+                        reader.ReadUInt16();
+                        reader.ReadUInt16();
                     }
                     else break;
                 }
@@ -423,7 +422,6 @@ namespace Lazo
                     viewer.Granted = 0;
                     viewer.Capable = false;
                     lock (viewer.Asked) viewer.Asked.Clear();
-                    RestoreResolutionIfNoController();
                     Action<int> left = ViewerLeft;
                     if (left != null) left(viewer.Id);
                     NotifyLeft(viewer);
@@ -437,70 +435,6 @@ namespace Lazo
             if (Interlocked.Exchange(ref viewer.LeftNotified, 1) == 1) return;
             Action left = viewer.OnLeft;
             if (left != null) { try { left(); } catch { } }
-        }
-
-        // ── Ajustar la resolución del monitor compartido al tamaño de la ventana de quien mira ('Z') ──
-
-        private readonly object _displayLock = new object();
-        private DisplayResolution _display;
-        private DateTime _lastModeChange = DateTime.MinValue;
-        private bool _zScheduled;
-        private int _zWidth, _zHeight;
-        private Viewer _zViewer;
-
-        private void ApplyResolution(Viewer viewer, int width, int height)
-        {
-            if (Source.IsWindow || viewer.Version < ResolutionVersion || (viewer.Granted & SharePermission.Control) == 0) return;
-            if (width == 0 && height == 0) { RestoreResolution(); return; }
-            if (width < 320 || height < 200 || width > 16384 || height > 16384) return;
-            // Como mucho un cambio por segundo; la última petición no se pierde.
-            double wait = 1000 - (DateTime.UtcNow - _lastModeChange).TotalMilliseconds;
-            if (wait > 0)
-            {
-                _zViewer = viewer;
-                _zWidth = width;
-                _zHeight = height;
-                if (!_zScheduled)
-                {
-                    _zScheduled = true;
-                    Task.Delay((int)wait + 25).ContinueWith(t => Post(() =>
-                    {
-                        _zScheduled = false;
-                        if (_zViewer != null && _running) ApplyResolution(_zViewer, _zWidth, _zHeight);
-                    }));
-                }
-                return;
-            }
-            string mode;
-            bool announce = false;
-            lock (_displayLock)
-            {
-                if (_display == null) _display = new DisplayResolution(Source);
-                bool before = _display.Changed;
-                mode = _display.Fit(width, height);
-                announce = !before && _display.Changed;
-            }
-            _lastModeChange = DateTime.UtcNow;
-            if (mode == null) { Say("No se pudo ajustar la resolución del monitor al tamaño de " + viewer.Name + "."); return; }
-            Interlocked.Exchange(ref _key, 1);
-            if (announce) Say("Resolución ajustada a " + mode + " mientras " + viewer.Name + " controla este equipo");
-        }
-
-        /// <summary>Devuelve el monitor a su resolución de siempre (si Lazo la había cambiado).</summary>
-        private void RestoreResolution()
-        {
-            bool restored;
-            lock (_displayLock) restored = _display != null && _display.Restore();
-            if (!restored) return;
-            Interlocked.Exchange(ref _key, 1);
-            Say("Resolución restaurada");
-        }
-
-        private void RestoreResolutionIfNoController()
-        {
-            bool any;
-            lock (_lock) any = _viewers.Any(v => (v.Granted & SharePermission.Control) != 0);
-            if (!any) RestoreResolution();
         }
 
         private void Request(Viewer viewer, byte kind)
@@ -652,7 +586,6 @@ namespace Lazo
                 _running = false;
                 _control.CompleteAdding();
                 _injector.ReleaseAll();
-                RestoreResolution();
                 if (grabber != null) grabber.Join(2000);
                 timeEndPeriod(1);
                 if (slots != null) foreach (FrameCapturer slot in slots) if (slot != null) slot.Dispose();
@@ -911,12 +844,7 @@ namespace Lazo
         private readonly DispatcherTimer _idle;
         private readonly Button _drawButton;
         private readonly Button _controlButton;
-        private readonly Button _fitButton;
-        private readonly DispatcherTimer _fitTimer;
-        private bool _fit;
-        // El ajuste espera a que ya se vea algo: cambiar el monitor remoto durante el arranque puede dejar la imagen en negro.
-        private bool _gotFrame, _fitPending;
-        private readonly DispatcherTimer _firstFitTimer;
+        private bool _gotFrame;
         private readonly AnnotationToolbar _tools;
         private readonly Border _hintBox;
         private readonly TextBlock _hint;
@@ -1013,9 +941,6 @@ namespace Lazo
             _controlButton = BarButton("pointer", "Controlar el equipo (pide permiso)", OnControlClick);
             _controlButton.Visibility = Visibility.Collapsed;
             pill.Children.Add(_controlButton);
-            _fitButton = BarButton("fit", "Ajustar la resolución del otro equipo al tamaño de esta ventana", ToggleFit);
-            _fitButton.Visibility = Visibility.Collapsed;
-            pill.Children.Add(_fitButton);
             pill.Children.Add(BarButton("expand", "Pantalla completa (F11)", () => Raise(FullRequested)));
             pill.Children.Add(BarButton("close", "Dejar de ver", () => Raise(CloseRequested)));
             _tools = new AnnotationToolbar(Layer, "Borrar mis trazos", () => Layer.EraseMine())
@@ -1071,12 +996,6 @@ namespace Lazo
             };
             KeyDown += (s, e) => { if (e.Key == Key.F11) { Raise(FullRequested); e.Handled = true; } };
             _idle.Start();
-            // Con «Ajustar resolución» activo, cada cambio de tamaño de la ventana se pide 500 ms después de que termine.
-            _fitTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
-            _fitTimer.Tick += (s, e) => { _fitTimer.Stop(); SendFit(); };
-            _firstFitTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
-            _firstFitTimer.Tick += (s, e) => { _firstFitTimer.Stop(); SendFit(); };
-            SizeChanged += (s, e) => { if (_fit) ScheduleFit(); };
         }
 
         private static void Raise(Action handler)
@@ -1112,7 +1031,6 @@ namespace Lazo
             ReleaseInput();
             _idle.Stop();
             _pointerTimer.Stop();
-            _fitTimer.Stop();
             Raise(Closed);
         }
 
@@ -1172,7 +1090,6 @@ namespace Lazo
             {
                 _gotFrame = true;
                 DiagLog.Write("visor " + Sender + ": llegó el primer fotograma");
-                if (_fitPending) { _fitPending = false; _firstFitTimer.Stop(); _firstFitTimer.Start(); }
             }
             if (patches.Length > 0)
             {
@@ -1247,7 +1164,7 @@ namespace Lazo
             else if (AutoControl && (gained & SharePermission.Control) != 0 && _mode != ViewerMode.Control)
             {
                 SetMode(ViewerMode.Control);
-                Hint(_fit ? "Control remoto activo. La resolución del otro equipo se ajusta a esta ventana." : "Control remoto activo.");
+                Hint("Control remoto activo.");
             }
             _asking = (byte)(_asking & ~gained);
             SyncButtons();
@@ -1306,25 +1223,13 @@ namespace Lazo
         {
             if (_mode == ViewerMode.Control && mode != ViewerMode.Control) { ReleaseKeys(); ReleaseButtons(); }
             if (mode == ViewerMode.Watch) HidePointer();
-            bool entering = mode == ViewerMode.Control && _mode != ViewerMode.Control;
             _mode = mode;
-            if (entering && ViewerPrefs.AutoFit && !_fit && _back != null && _sharerVersion >= ScreenShareSession.ResolutionVersion && (_granted & SharePermission.Control) != 0)
-                _fit = true;
             Layer.Drawing = mode == ViewerMode.Draw;
             _tools.Visibility = mode == ViewerMode.Draw ? Visibility.Visible : Visibility.Collapsed;
             _image.Cursor = mode == ViewerMode.Control ? Cursors.Arrow : null;
             if (mode == ViewerMode.Control) _cursor.Visibility = Visibility.Collapsed;
             if (mode != ViewerMode.Watch) { Fade(_bar, 1); Focus(); }
             SyncButtons();
-            if (_fit && mode == ViewerMode.Control) ScheduleFit();
-        }
-
-        /// <summary>Pide el ajuste 500 ms después del último cambio; si todavía no llegó ninguna imagen, espera a la primera (más 1,5 s).</summary>
-        private void ScheduleFit()
-        {
-            if (!_gotFrame) { _fitPending = true; return; }
-            _fitTimer.Stop();
-            _fitTimer.Start();
         }
 
         private void SyncButtons()
@@ -1336,40 +1241,8 @@ namespace Lazo
             _controlButton.Opacity = (_asking & SharePermission.Control) != 0 ? 0.5 : 1;
             _drawButton.ToolTip = (_granted & SharePermission.Draw) != 0 ? (_mode == ViewerMode.Draw ? "Dejar de dibujar" : "Dibujar") : "Dibujar sobre la pantalla (pide permiso)";
             _controlButton.ToolTip = (_granted & SharePermission.Control) != 0 ? "Soltar el control" : "Controlar el equipo (pide permiso)";
-            // «Ajustar resolución»: solo si quien comparte lo entiende (canal v3) y tengo el control.
-            bool canFit = _back != null && _sharerVersion >= ScreenShareSession.ResolutionVersion && (_granted & SharePermission.Control) != 0;
-            _fitButton.Visibility = canFit ? Visibility.Visible : Visibility.Collapsed;
-            _fitButton.Background = _fit ? active : Brushes.Transparent;
-            _fitButton.ToolTip = _fit ? "Dejar de ajustar la resolución (el otro equipo vuelve a la suya)" : "Ajustar la resolución del otro equipo al tamaño de esta ventana";
         }
 
-        private void ToggleFit()
-        {
-            if (_back == null || _sharerVersion < ScreenShareSession.ResolutionVersion || (_granted & SharePermission.Control) == 0) return;
-            _fit = !_fit;
-            _fitTimer.Stop();
-            _firstFitTimer.Stop();
-            if (_fit)
-            {
-                if (_gotFrame) SendFit(); else _fitPending = true;
-                Hint("Resolución ajustada a esta ventana mientras controlas.");
-            }
-            else
-            {
-                _back.Send(ResolutionRequest.Packet(0, 0));
-                Hint("El otro equipo vuelve a su resolución.");
-            }
-            SyncButtons();
-        }
-
-        /// <summary>Pide al otro equipo el tamaño de esta ventana en píxeles reales.</summary>
-        private void SendFit()
-        {
-            if (!_fit || _back == null || _mode != ViewerMode.Control || ActualWidth < 16 || ActualHeight < 16) return;
-            DpiScale dpi = VisualTreeHelper.GetDpi(this);
-            int width = (int)Math.Round(ActualWidth * dpi.DpiScaleX), height = (int)Math.Round(ActualHeight * dpi.DpiScaleY);
-            _back.Send(ResolutionRequest.Packet(width, height));
-        }
 
 
 
@@ -1526,11 +1399,6 @@ namespace Lazo
             SetMode(ViewerMode.Watch);
             _drawButton.Visibility = Visibility.Collapsed;
             _controlButton.Visibility = Visibility.Collapsed;
-            _fitButton.Visibility = Visibility.Collapsed;
-            _fit = false;
-            _fitPending = false;
-            _fitTimer.Stop();
-            _firstFitTimer.Stop();
             _back = null;
             _center.Text = reason;
             _center.Visibility = Visibility.Visible;

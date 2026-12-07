@@ -1327,18 +1327,6 @@ namespace Lazo
             panel.Children.Add(startup);
             AddReceiveFolder(panel);
             AddRemoteAccess(panel);
-            CheckBox autoFit = new CheckBox
-            {
-                Content = "Ajustar la resolución del otro equipo al controlar",
-                IsChecked = ViewerPrefs.AutoFit,
-                Foreground = Theme.Ink,
-                FontFamily = Theme.Font,
-                FontSize = 12,
-                Margin = new Thickness(0, 10, 0, 2)
-            };
-            autoFit.Checked += (s, e) => ViewerPrefs.SetAutoFit(true, !_preview);
-            autoFit.Unchecked += (s, e) => ViewerPrefs.SetAutoFit(false, !_preview);
-            panel.Children.Add(autoFit);
             CheckBox updates = new CheckBox
             {
                 Content = "Actualizar automáticamente",

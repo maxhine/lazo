@@ -78,7 +78,7 @@ Windows y Mac tienen las mismas funciones y la misma interfaz. Las únicas difer
 | Chat: grupos, borrar para mí / para todos, vaciar, borrar historial de archivos | ✓ | ✓ |
 | Compartir pantalla o ventana, punteros con nombre, láser, mosaico, dibujar, control remoto con los dos modos | ✓ | ✓ |
 | «Compartiendo ahora», unirme, pedir que compartan | ✓ | ✓ |
-| Control remoto con contraseña (anfitrión y visor) y ajuste de resolución | ✓ | ✓ (el Mac como anfitrión no cambia su resolución) |
+| Control remoto con contraseña (anfitrión y visor) | ✓ | ✓ |
 | Atajos de emergencia (Ctrl+Alt izquierdo + Q, X, A, R) | Ctrl+Alt | ⌃⌥ |
 | Interfaz Minimal y Standard, temas, acento, Liquid Glass, fondo de inicio, foto de perfil | ✓ | ✓ |
 | Descanso Visual (20-20-20, pausa activa) | ✓ | ✓ |
@@ -95,7 +95,7 @@ Entra a un equipo desde otro **sin que nadie tenga que aceptar**, con una contra
 
 - **Anfitrión**: en **Ajustes › Control remoto** activa el acceso y elige una contraseña (mínimo 8 caracteres). Solo se guarda un hash (PBKDF2-SHA256, 150 000 iteraciones); la contraseña nunca viaja. Tras 5 contraseñas erróneas, ese equipo queda bloqueado 10 minutos. Mientras alguien está dentro se ve un aviso con **Terminar**, y los atajos de emergencia (Ctrl+Alt+X / Q en Windows, ⌃⌥X / Q en Mac) siguen funcionando.
 - **Visor**: botón **Control remoto** (Utilidades en Windows; barra lateral o menú del equipo en Mac): eliges el equipo, escribes la contraseña y entras directo en modo control. La contraseña no se guarda.
-- **Ajustar resolución**: al empezar a controlar, el equipo remoto toma el tamaño de tu ventana, como un escritorio remoto. Windows cambia de forma temporal el modo del monitor compartido y lo restaura al terminar, al soltar el control o si Lazo se cierra; el Mac no cambia su resolución. Se apaga con el botón de la barra o en Ajustes.
+- **Resolución intacta**: Lazo nunca cambia la resolución del equipo que comparte. La imagen se escala a tu ventana conservando la proporción.
 - En modo control solo se ve **un** puntero: el del sistema local.
 - Especificación del protocolo: [docs/control-remoto.md](docs/control-remoto.md). Windows y Mac se prueban entre sí en `scripts/test-interop.sh`.
 
