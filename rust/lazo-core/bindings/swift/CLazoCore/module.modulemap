@@ -1,0 +1,5 @@
+module CLazoCore {
+    header "../../../include/lazo_core.h"
+    link "lazo_core"
+    export *
+}
