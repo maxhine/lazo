@@ -146,7 +146,7 @@ namespace Lazo
                 Native.ReleaseDC(IntPtr.Zero, desktop);
                 return source;
             }
-            catch { return null; }
+            catch (Exception ex) { DiagLog.Error("selector de pantalla: no se pudo crear la miniatura", ex); return null; }
             finally { Native.LeaveDpi(previous); }
         }
     }
@@ -473,14 +473,14 @@ namespace Lazo
         public static IntPtr EnterPerMonitorDpi()
         {
             try { return SetThreadDpiAwarenessContext(new IntPtr(-4)); }
-            catch { return IntPtr.Zero; }
+            catch (Exception ex) { DiagLog.Error("captura: no se pudo pasar el hilo a DPI por monitor (las coordenadas pueden salir escaladas)", ex); return IntPtr.Zero; }
         }
 
         public static void LeaveDpi(IntPtr previous)
         {
             if (previous == IntPtr.Zero) return;
             try { SetThreadDpiAwarenessContext(previous); }
-            catch { }
+            catch (Exception ex) { DiagLog.Error("captura: no se pudo restaurar el DPI del hilo", ex); }
         }
 
         [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);

@@ -1,0 +1,85 @@
+name: CI
+
+# Compila Lazo Classic para Windows (csc de .NET Framework 4.8, C# 5) y para Mac (Swift) y corre las pruebas
+# que no abren ventanas. Las pruebas de interfaz (UI, Stage, Screen, Control, ChatPanel, Visual), la de Everything
+# (requiere Everything instalado) y la del instalador se siguen corriendo a mano en un equipo real.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows (.NET Framework 4.8)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compilar Lazo.exe (depuración)
+        run: ./scripts/build.ps1
+
+      - name: Compilar Lazo.exe (publicación)
+        run: ./scripts/build.ps1 -Release -OutputDirectory bin/release
+
+      - name: Prueba de red (LAZO3, emparejamiento, envío)
+        run: ./scripts/test-network.ps1
+
+      - name: Prueba de control remoto (contraseña, bloqueo, paquete Z)
+        run: ./scripts/test-remote.ps1
+
+      - name: Prueba de chat (almacén, grupos, borrado)
+        run: ./scripts/test-chat.ps1
+
+      - name: Prueba de Xpace
+        run: ./scripts/test-xpace.ps1
+
+      - name: Prueba de acciones de Xpace
+        run: ./scripts/test-xpace-actions.ps1
+
+      - name: Prueba de nubes de puntos (sin ReCap se omite la conversión real)
+        run: ./scripts/test-pointcloud.ps1
+
+      - name: Prueba de formatos de nube
+        run: ./scripts/test-cloudformats.ps1
+
+      - name: Guardar Lazo.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lazo-windows
+          path: bin/release/Lazo.exe
+          if-no-files-found: error
+
+  mac:
+    name: Mac (Swift)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versión de Swift
+        run: swift --version
+
+      - name: Compilar Lazo y lazo-interop
+        run: |
+          swift build --package-path mac --scratch-path "$HOME/Library/Caches/lazo-build" -c release --arch arm64 --product Lazo
+          swift build --package-path mac --scratch-path "$HOME/Library/Caches/lazo-build" --product lazo-interop
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Interoperabilidad Windows ↔ Mac (red, chat, control remoto)
+        run: zsh scripts/test-interop.sh

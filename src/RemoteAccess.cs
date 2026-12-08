@@ -99,7 +99,7 @@ namespace Lazo
                 _salt = null;
                 _hash = null;
                 _enabled = false;
-                try { if (File.Exists(_path)) File.Delete(_path); } catch { }
+                try { if (File.Exists(_path)) File.Delete(_path); } catch (Exception ex) { DiagLog.Error("control remoto: no se pudo borrar la contraseña guardada", ex); }
             }
         }
 
@@ -233,7 +233,7 @@ namespace Lazo
                 _hash = hash;
                 _enabled = parts[4] == "1";
             }
-            catch { _salt = _hash = null; _enabled = false; }
+            catch (Exception ex) { DiagLog.Error("control remoto: no se pudo leer la contraseña guardada (queda desactivado)", ex); _salt = _hash = null; _enabled = false; }
         }
 
         private void Save()
@@ -247,7 +247,7 @@ namespace Lazo
                 if (File.Exists(_path)) File.Delete(_path);
                 File.Move(temp, _path);
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Error("control remoto: no se pudo guardar la contraseña", ex); }
         }
     }
 }

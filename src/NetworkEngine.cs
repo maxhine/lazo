@@ -249,7 +249,7 @@ namespace Lazo
                 }
                 catch (ObjectDisposedException) { return; }
                 catch (SocketException) { if (!_running) return; }
-                catch { /* Paquete de red no válido: se ignora. */ }
+                catch (Exception ex) { DiagLog.Error("descubrimiento: paquete no válido", ex); }
             }
         }
 
@@ -288,7 +288,7 @@ namespace Lazo
                     }
                 }
                 catch (ObjectDisposedException) { return; }
-                catch (SocketException) { /* Firewall o adaptador desconectado. Se reintenta. */ }
+                catch (SocketException ex) { DiagLog.Error("descubrimiento: no se pudo anunciar (firewall o adaptador desconectado; se reintenta)", ex); }
                 for (int i = 0; i < 25 && _running; i++) Thread.Sleep(100);
             }
         }
@@ -316,7 +316,7 @@ namespace Lazo
                     _udp.Send(packet, packet.Length, new IPEndPoint(address, _discoveryPort));
             }
             catch (ObjectDisposedException) { }
-            catch (SocketException) { }
+            catch (SocketException ex) { DiagLog.Error("descubrimiento: no se pudo anunciar la pantalla compartida", ex); }
         }
 
         /// <summary>Llamar con _peerLock tomado.</summary>
@@ -464,7 +464,7 @@ namespace Lazo
                         case (byte)'W': await ReadRemoteAccess(client, stream, reader, writer, peerId).ConfigureAwait(false); break;
                     }
                 }
-                catch { /* Conexión no válida, cortada o rechazada. */ }
+                catch (Exception ex) { DiagLog.Error("conexión entrante: no válida, cortada o rechazada", ex); }
                 finally
                 {
                     if (session != null) try { session.Stream.Dispose(); } catch { }
@@ -543,7 +543,7 @@ namespace Lazo
                 if (await Task.WhenAny(local, Task.Delay(90000)).ConfigureAwait(false) == local) mine = local.Result;
             }
             try { stream.WriteByte(mine ? (byte)1 : (byte)0); stream.Flush(); }
-            catch { return false; }
+            catch (Exception ex) { DiagLog.Error("verificación: no se pudo enviar la decisión", ex); return false; }
             if (!mine) return false;
             if (await Task.WhenAny(remote, Task.Delay(95000)).ConfigureAwait(false) != remote) return false;
             return remote.Result;
@@ -652,7 +652,7 @@ namespace Lazo
             if (body.Length > 2000) body = body.Substring(0, 2000);
             SecureConnection connection;
             try { connection = await OpenAsync(peer, 4000).ConfigureAwait(false); }
-            catch { return; }
+            catch (Exception ex) { DiagLog.Error("señal: no se pudo conectar", ex); return; }
             using (connection)
             {
                 BinaryWriter writer = new BinaryWriter(connection.Stream, Encoding.UTF8, true);
@@ -1071,7 +1071,7 @@ namespace Lazo
                 string root = Path.GetPathRoot(Path.GetFullPath(folder));
                 return new DriveInfo(root).AvailableFreeSpace > size + 256L * 1024 * 1024;
             }
-            catch { return true; }
+            catch (Exception ex) { DiagLog.Error("recepción: no se pudo medir el espacio libre", ex); return true; }
         }
 
         private static async Task<byte> ReadByteAsync(Stream stream, int timeoutMs)
@@ -1095,7 +1095,7 @@ namespace Lazo
                 File.WriteAllText(path, parsed.ToString("D"));
                 return parsed;
             }
-            catch { return Guid.NewGuid(); }
+            catch (Exception ex) { DiagLog.Error("identificador del equipo: no se pudo leer ni guardar (se usa uno temporal)", ex); return Guid.NewGuid(); }
         }
 
         private static byte[] ImagePreview(string path)
@@ -1148,7 +1148,7 @@ namespace Lazo
                     }
                 }
             }
-            catch { return null; }
+            catch (Exception ex) { DiagLog.Error("previo de imagen: no se pudo generar", ex); return null; }
         }
 
         private static string ReadText(BinaryReader reader, int maxBytes)
@@ -1234,7 +1234,7 @@ namespace Lazo
             if (string.IsNullOrWhiteSpace(folder))
             {
                 _receiveDirectory = DefaultReceiveDirectory();
-                try { File.Delete(path); } catch { }
+                try { File.Delete(path); } catch (Exception ex) { DiagLog.Error("carpeta de recepción: no se pudo borrar la guardada", ex); }
                 return;
             }
             folder = Path.GetFullPath(folder);
@@ -1253,7 +1253,7 @@ namespace Lazo
                 string folder = File.ReadAllText(path, Encoding.UTF8).Trim();
                 return folder.Length > 0 && Path.IsPathRooted(folder) ? folder : null;
             }
-            catch { return null; }
+            catch (Exception ex) { DiagLog.Error("carpeta de recepción: no se pudo leer la guardada", ex); return null; }
         }
 
         internal static string DefaultReceiveDirectory()
@@ -1270,7 +1270,7 @@ namespace Lazo
                 if (SHGetKnownFolderPath(ref id, 0, IntPtr.Zero, out pointer) == 0 && pointer != IntPtr.Zero)
                     return Marshal.PtrToStringUni(pointer);
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Error("carpeta Descargas", ex); }
             finally { if (pointer != IntPtr.Zero) Marshal.FreeCoTaskMem(pointer); }
             return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
         }
@@ -1307,7 +1307,7 @@ namespace Lazo
                 }
                 finally { CloseHandle(handle); }
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Error("marca de origen", ex); }
         }
 
         /// <summary>Extensiones que ejecutan código al abrirse: se piden confirmación y nunca se abren con un clic.</summary>
