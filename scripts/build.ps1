@@ -33,8 +33,6 @@ $sources = Get-ChildItem -LiteralPath $source -Filter '*.cs' -File | Select-Obje
 $arguments = @('/nologo','/target:winexe','/platform:anycpu','/utf8output','/warn:4',('/out:' + (Join-Path $output 'Lazo.exe')))
 $icon = Join-Path $project 'assets\lazo.ico'
 if (Test-Path -LiteralPath $icon) { $arguments += '/win32icon:' + $icon }
-$tps2rin = Join-Path $project 'assets\tps2rin.exe'
-$arguments += ('/resource:' + $tps2rin + ',Lazo.Tps2Rin')
 if ($Release) { $arguments += '/optimize+' } else { $arguments += '/debug+' }
 $arguments += $references
 $arguments += '/reference:Microsoft.VisualBasic.dll'
@@ -43,4 +41,7 @@ $arguments += '/reference:System.IO.Compression.FileSystem.dll'
 $arguments += $sources
 & $csc @arguments
 if ($LASTEXITCODE -ne 0) { throw "Falló la compilación (código $LASTEXITCODE)." }
+# TPS2RIN (Topcon) va como archivo aparte junto a Lazo.exe, no incrustado: un .exe que extrae otro .exe a %TEMP% y lo
+# ejecuta es lo que los antivirus marcan como troyano.
+Copy-Item -LiteralPath (Join-Path $project 'assets\tps2rin.exe') -Destination (Join-Path $output 'tps2rin.exe') -Force
 Write-Host "Compilado: $(Join-Path $output 'Lazo.exe')"

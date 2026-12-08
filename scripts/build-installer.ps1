@@ -18,6 +18,10 @@ $application = Join-Path $bin 'Lazo.exe'
 if (!(Test-Path -LiteralPath $application)) { throw 'No existe el binario de Lazo; compila antes de crear el instalador.' }
 $arguments = @('/nologo','/target:winexe','/platform:anycpu','/utf8output','/optimize+',('/out:' + $target),
     ('/resource:' + $application + ',Lazo.Payload'))
+# TPS2RIN (Topcon) se instala junto a Lazo.exe en Archivos de programa.
+$converter = Join-Path $bin 'tps2rin.exe'
+if (!(Test-Path -LiteralPath $converter)) { $converter = Join-Path $project 'assets\tps2rin.exe' }
+$arguments += '/resource:' + $converter + ',Lazo.Converter'
 # La ventana del instalador usa WPF, como Lazo.
 $gac = 'C:\Windows\Microsoft.NET\assembly'
 foreach ($assembly in @('PresentationCore','PresentationFramework','WindowsBase','System.Xaml')) {

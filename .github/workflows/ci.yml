@@ -59,11 +59,26 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Lazo-windows
-          path: bin/release/Lazo.exe
+          path: |
+            bin/release/Lazo.exe
+            bin/release/tps2rin.exe
           if-no-files-found: error
 
       - name: Crear el instalador de Windows
         run: ./scripts/build-installer.ps1 -SkipBuild -BinDirectory bin/release
+
+      - name: Probar el instalador (contenido, acceso directo y reglas del firewall)
+        run: ./scripts/test-installer.ps1 -BinDirectory bin/release -Firewall
+
+      - name: Huellas SHA-256 (para comprobar la descarga y reportar falsos positivos)
+        run: |
+          $files = @(Get-ChildItem dist/Lazo-Setup-*.exe) + @(Get-Item bin/release/Lazo.exe, bin/release/tps2rin.exe)
+          "### Huellas SHA-256" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          foreach ($f in $files) {
+            $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $f.FullName).Hash
+            Write-Host "$h  $($f.Name)"
+            "- ``$($f.Name)``: ``$h``" | Out-File -Append $env:GITHUB_STEP_SUMMARY
+          }
 
       - name: Guardar el instalador de Windows
         uses: actions/upload-artifact@v4
