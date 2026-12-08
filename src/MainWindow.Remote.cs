@@ -208,7 +208,7 @@ namespace Lazo
         private UIElement RemoteTool()
         {
             StackPanel tool = new StackPanel();
-            TextBlock intro = Theme.Text("Entra a otro equipo de la red con la contraseña de control remoto que definió su dueño, sin que nadie acepte. Verás su pantalla y tendrás el control; «Ajustar resolución» adapta el otro equipo al tamaño de esta ventana.", 11.5, Theme.Muted);
+            TextBlock intro = Theme.Text("Entra a otro equipo de la red con la contraseña de control remoto que definió su dueño, sin que nadie acepte. Verás su pantalla y tendrás el control; su resolución no se toca y la imagen se escala a esta ventana.", 11.5, Theme.Muted);
             intro.TextWrapping = TextWrapping.Wrap;
             intro.Margin = new Thickness(0, 0, 0, 10);
             tool.Children.Add(intro);
@@ -308,7 +308,7 @@ namespace Lazo
             });
         }
 
-        /// <summary>Abre la ventana de pantallas con el equipo remoto, directamente en modo control y con la resolución ajustada.</summary>
+        /// <summary>Abre la ventana de pantallas con el equipo remoto, directamente en modo control.</summary>
         private void OpenRemoteViewer(Peer peer, SecureConnection connection)
         {
             _remoteConnecting = false;
