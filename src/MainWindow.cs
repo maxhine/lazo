@@ -460,6 +460,11 @@ namespace Lazo
             place(IconButton("tools", () => TogglePanel("tools")), 200, "Utilidades");
         }
 
+        /// <summary>Ancho que ocupan a la derecha los siete botones de AddMinimalChrome (el último empieza a 200 px y mide 30)
+        /// más un respiro. El encabezado compacto se queda fuera de esta franja para que los puntos de los equipos
+        /// no queden debajo del botón de Utilidades.</summary>
+        private const double MinimalChromeReserve = 200 + 30 + 8;
+
         private void BuildMinimal(Grid layout)
         {
             bool showResults = HasResults();
@@ -468,7 +473,8 @@ namespace Lazo
             _resultsRow = new RowDefinition { Height = showResults ? new GridLength(1, GridUnitType.Star) : new GridLength(0) };
             layout.RowDefinitions.Add(_resultsRow);
 
-            Grid heading = new Grid { Margin = new Thickness(16, 7, 204, 0) };
+            // La fila mide 30 px: con 6 px arriba quedan 24, justo el alto del avatar propio, que así no se recorta.
+            Grid heading = new Grid { Margin = new Thickness(16, 6, MinimalChromeReserve, 0) };
             heading.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(90) });
             heading.ColumnDefinitions.Add(new ColumnDefinition());
             TextBlock wordmark = Theme.Text("", 10, Theme.Muted, FontWeights.SemiBold);
