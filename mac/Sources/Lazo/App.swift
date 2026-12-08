@@ -261,7 +261,8 @@ enum Updater {
             request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
             let (data, _) = try await URLSession.shared.data(for: request)
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any], let tag = json["tag_name"] as? String else { return "No se pudo comprobar." }
-            let remote = tag.trimmingCharacters(in: CharacterSet(charactersIn: "v"))
+            // Las publicaciones se etiquetan «windows-vX.Y.Z» (antes «vX.Y.Z»): la versión es lo que sigue a la última «v».
+            let remote = String(tag[(tag.range(of: "v", options: .backwards)?.upperBound ?? tag.startIndex)...])
             guard remote.compare(currentVersion, options: .numeric) == .orderedDescending else { return "Lazo está actualizado." }
             let assets = (json["assets"] as? [[String: Any]]) ?? []
             func asset(_ suffix: String) -> URL? {

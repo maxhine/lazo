@@ -19,10 +19,10 @@ La interfaz usa Bahnschrift con respaldo en Segoe UI. Paneles, chat y cambios de
 
 ## Instalar y compartir
 
-Comparte **`dist/Lazo-Setup-0.7.2.exe`**. Es un solo archivo: contiene Lazo, crea accesos directos, registra la desinstalación en Configuración de Windows y configura dos reglas entrantes limitadas al perfil **Privado** y a la **subred local**. Solicita permisos de administrador. Puede iniciar con Windows si se deja marcada la opción del instalador.
+Comparte **`dist/Lazo-Setup-0.7.3.exe`**. Es un solo archivo: contiene Lazo, crea accesos directos, registra la desinstalación en Configuración de Windows y configura dos reglas entrantes limitadas al perfil **Privado** y a la **subred local**. Solicita permisos de administrador. Puede iniciar con Windows si se deja marcada la opción del instalador.
 
 1. Cierra cualquier copia anterior de Lazo desde el icono de la bandeja.
-2. Ejecuta `Lazo-Setup-0.7.2.exe` y acepta el aviso de Windows.
+2. Ejecuta `Lazo-Setup-0.7.3.exe` y acepta el aviso de Windows.
 3. Abre Lazo desde el menú Inicio. Repite la instalación en el otro equipo.
 4. Asegúrate de que ambos equipos estén en una red marcada como **Privada** en Windows.
 
@@ -30,7 +30,7 @@ El instalador no tiene firma digital. Windows puede mostrar **Editor desconocido
 
 También puede generarse un paquete portable con `scripts/package.ps1`, pero el instalador es la opción recomendada.
 
-Desde la versión 0.7.2, **Verificar actualizaciones** busca publicaciones estables `windows-vX.Y.Z` con el instalador `Lazo-Setup-X.Y.Z.exe`. Antes de ejecutarlo, compara su SHA-256 con el que publica GitHub. Si tienes Classic 0.6.1 o anterior, instala 0.7.2 una vez para entrar en el canal de Windows.
+Desde la versión 0.7.2, **Verificar actualizaciones** busca publicaciones estables `windows-vX.Y.Z` con el instalador `Lazo-Setup-X.Y.Z.exe`. Antes de ejecutarlo, compara su SHA-256 con el que publica GitHub. Si tienes Classic 0.6.1 o anterior, instala 0.7.2 o posterior una vez para entrar en el canal de Windows. Desde 0.7.3, Windows y Mac salen en la misma publicación `windows-vX.Y.Z` (marcada como la última); el `.dmg` va con su `.sig`.
 
 ## Usar
 
@@ -101,7 +101,7 @@ Entra a un equipo desde otro **sin que nadie tenga que aceptar**, con una contra
 
 ## macOS
 
-Instala **`Lazo-0.6.1-mac.dmg`**: ábrelo y arrastra Lazo a Aplicaciones. Vive en la barra de menús y se abre con **doble ⌥ izquierdo**, **⌃⌥L** o su icono. Tiene lo mismo que en Windows salvo el conversor de nubes de puntos (necesita ReCap): Minimal y Standard con la misma interfaz (barra lateral, mosaicos, tema Oscuro por defecto), temas y Liquid Glass, chat con grupos y borrado, historial, carpeta de recepción elegible, Descanso Visual, **Xpace** (espacio en disco con opción de quitar y sugerencias de qué borrar), compartir pantalla con punteros, láser, mosaico y «Compartiendo ahora», dibujar, control remoto con los dos modos y **control remoto con contraseña**. La búsqueda usa Spotlight en lugar de Everything.
+Instala **`Lazo-0.7.3-mac.dmg`**: ábrelo y arrastra Lazo a Aplicaciones. Vive en la barra de menús y se abre con **doble ⌥ izquierdo**, **⌃⌥L** o su icono. Tiene lo mismo que en Windows salvo el conversor de nubes de puntos (necesita ReCap): Minimal y Standard con la misma interfaz (barra lateral, mosaicos, tema Oscuro por defecto), temas y Liquid Glass, chat con grupos y borrado, historial, carpeta de recepción elegible, Descanso Visual, **Xpace** (espacio en disco con opción de quitar y sugerencias de qué borrar), compartir pantalla con punteros, láser, mosaico y «Compartiendo ahora», dibujar, control remoto con los dos modos y **control remoto con contraseña**. La búsqueda usa Spotlight en lugar de Everything.
 
 - La app no tiene firma de Apple (Developer ID). La primera vez, en otro Mac: clic derecho › **Abrir**.
 - macOS pide permisos: **Red local** (al abrir), **Grabación de pantalla** (para compartir) y **Accesibilidad** (para que alguien controle el Mac y para el doble ⌥). Están en Ajustes › Permisos de macOS.
@@ -137,7 +137,7 @@ No requiere SDK de .NET ni paquetes NuGet en el equipo de desarrollo; usa el com
 En un Mac (requiere Swift y `brew install dotnet`):
 
 ```sh
-./scripts/build-mac.sh        # dist/Lazo-0.6.1-mac.dmg
+./scripts/build-mac.sh        # dist/Lazo-0.7.3-mac.dmg
 ./scripts/test-interop.sh     # motor de Windows (C#) contra el de Mac: archivo y chat en los dos sentidos
 ~/Library/Caches/lazo-build/debug/Lazo --self-test
 ```

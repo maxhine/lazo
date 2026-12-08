@@ -5,5 +5,5 @@ using System.Reflection;
 [assembly: AssemblyProduct("Lazo")]
 [assembly: AssemblyCopyright("© 2026 Jhon Andrew")]
 [assembly: AssemblyCompany("Jhon Andrew")]
-[assembly: AssemblyVersion("0.7.2.0")]
-[assembly: AssemblyFileVersion("0.7.2.0")]
+[assembly: AssemblyVersion("0.7.3.0")]
+[assembly: AssemblyFileVersion("0.7.3.0")]
