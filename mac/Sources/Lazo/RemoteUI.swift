@@ -94,7 +94,6 @@ struct RemoteHostSection: View {
             if !message.isEmpty { Text(message).font(.lazo(11)).foregroundStyle(prefs.palette.muted) }
             Text("Quien conozca la contraseña y esté en tu red podrá ver y controlar este Mac sin que lo aceptes. Tras 5 contraseñas erróneas, ese equipo queda bloqueado 10 minutos. Mientras alguien está dentro verás un aviso con el botón para terminar.")
                 .font(.lazo(10.5)).foregroundStyle(prefs.palette.muted).fixedSize(horizontal: false, vertical: true)
-            Toggle("Ajustar la resolución del otro equipo al controlar", isOn: $prefs.autoFit).toggleStyle(.switch).font(.lazo(12.5))
         }
     }
 }

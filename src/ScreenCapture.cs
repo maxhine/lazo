@@ -146,14 +146,14 @@ namespace Lazo
                 Native.ReleaseDC(IntPtr.Zero, desktop);
                 return source;
             }
-            catch { return null; }
+            catch (Exception ex) { DiagLog.Error("selector de pantalla: no se pudo crear la miniatura", ex); return null; }
             finally { Native.LeaveDpi(previous); }
         }
     }
 
     /// <summary>
-    /// Captura GDI hacia una sección DIB de 32 bits. Las pantallas se copian con BitBlt;
-    /// las ventanas con PrintWindow, que funciona aunque estén tapadas por otras.
+    /// Captura hacia una sección DIB de 32 bits. Las pantallas se toman con Desktop Duplication cuando está disponible
+    /// (y caben sin reducir) y si no con BitBlt; las ventanas con PrintWindow, que funciona aunque estén tapadas por otras.
     /// Las fuentes muy grandes se reducen para mantener la fluidez.
     /// </summary>
     internal sealed class FrameCapturer : IDisposable
@@ -161,6 +161,7 @@ namespace Lazo
         public const int MaxWidth = 2560;
         public const int MaxHeight = 1600;
         private readonly ShareSource _source;
+        private readonly DuplicationSource _duplication;
         private IntPtr _desktop;
         private Dib _raw;
         private Dib _scaled;
@@ -170,19 +171,45 @@ namespace Lazo
         public int Height { get; private set; }
         public int CursorX { get; private set; }
         public int CursorY { get; private set; }
+        /// <summary>El último <see cref="Capture"/> trajo imagen nueva. Si es false, solo vale la posición del cursor.</summary>
+        public bool Fresh { get; private set; }
+        /// <summary>La imagen vino de Desktop Duplication.</summary>
+        public bool Duplicated { get; private set; }
+        /// <summary>Con Desktop Duplication, lo que costó traer la imagen sin contar la espera del cambio.</summary>
+        public double DuplicationMs { get { return _duplication != null ? _duplication.CopyMs : 0; } }
 
-        public FrameCapturer(ShareSource source)
+        /// <param name="duplication">Compartido por los búferes de una misma transmisión; null para usar solo GDI.</param>
+        public FrameCapturer(ShareSource source, DuplicationSource duplication)
         {
             _source = source;
+            _duplication = duplication;
             _desktop = Native.GetDC(IntPtr.Zero);
             if (source.IsWindow && Native.IsIconic(source.Handle)) Native.ShowWindow(source.Handle, 9);
         }
 
         public bool Alive { get { return !_source.IsWindow || Native.IsWindow(_source.Handle); } }
 
-        /// <summary>Captura un fotograma. Devuelve false si la fuente no está disponible ahora.</summary>
-        public bool Capture()
+        /// <summary>
+        /// Captura un fotograma. Devuelve false si la fuente no está disponible ahora. Con Desktop Duplication espera
+        /// hasta <paramref name="timeout"/> ms un cambio; si no lo hay, <see cref="Fresh"/> queda en false salvo con <paramref name="force"/>.
+        /// </summary>
+        public bool Capture(int timeout, bool force)
         {
+            Fresh = true;
+            Duplicated = false;
+            if (_duplication != null && !_source.IsWindow && _source.Width <= MaxWidth && _source.Height <= MaxHeight)
+            {
+                Ensure(ref _raw, _source.Width, _source.Height);
+                int result = _duplication.Acquire(timeout, force, _raw.Bits, _raw.Width * 4, _source.Width, _source.Height);
+                if (result != DesktopDuplicator.Lost)
+                {
+                    Cursor(_source.Left, _source.Top, _source.Width, _source.Height);
+                    Duplicated = true;
+                    Fresh = result == DesktopDuplicator.Fresh;
+                    if (Fresh) Use(_raw, 0, 0, _source.Width, _source.Height);
+                    return true;
+                }
+            }
             int ox, oy, cw, ch;
             IntPtr sourceDc;
             int sx, sy;
@@ -305,6 +332,42 @@ namespace Lazo
         }
     }
 
+    /// <summary>Dice si la imagen cambió desde la última vez (para no codificar vídeo de una captura GDI idéntica).</summary>
+    internal sealed class ChangeDetector : IDisposable
+    {
+        private IntPtr _previous = IntPtr.Zero;
+        private int _width, _height;
+
+        public bool Changed(IntPtr bits, int stride, int width, int height)
+        {
+            int row = width * 4;
+            if (_previous == IntPtr.Zero || width != _width || height != _height)
+            {
+                Dispose();
+                _previous = Marshal.AllocHGlobal(row * height);
+                _width = width;
+                _height = height;
+                for (int y = 0; y < height; y++) Native.CopyMemory(_previous + y * row, bits + y * stride, (UIntPtr)row);
+                return true;
+            }
+            bool changed = false;
+            for (int y = 0; y < height; y++)
+            {
+                IntPtr current = bits + y * stride, previous = _previous + y * row;
+                if (Native.memcmp(current, previous, (UIntPtr)row) == 0) continue;
+                Native.CopyMemory(previous, current, (UIntPtr)row);
+                changed = true;
+            }
+            return changed;
+        }
+
+        public void Dispose()
+        {
+            if (_previous != IntPtr.Zero) Marshal.FreeHGlobal(_previous);
+            _previous = IntPtr.Zero;
+        }
+    }
+
     /// <summary>Rectángulo codificado como JPEG.</summary>
     internal struct EncodedTile
     {
@@ -332,9 +395,14 @@ namespace Lazo
         /// <summary>Codifica los cambios. Con <paramref name="key"/> envía el fotograma completo.</summary>
         public List<EncodedTile> Encode(FrameCapturer frame, bool key)
         {
-            if (frame.Width != _width || frame.Height != _height || _previous == IntPtr.Zero)
+            return Encode(frame.Bits, frame.Stride, frame.Width, frame.Height, key);
+        }
+
+        public List<EncodedTile> Encode(IntPtr bits, int stride, int width, int height, bool key)
+        {
+            if (width != _width || height != _height || _previous == IntPtr.Zero)
             {
-                Reset(frame.Width, frame.Height);
+                Reset(width, height);
                 key = true;
             }
             int total = _cols * _rows;
@@ -347,10 +415,10 @@ namespace Lazo
                 {
                     int x0 = tx * TileW, w = Math.Min(TileW, _width - x0);
                     int index = ty * _cols + tx;
-                    bool changed = key || Differs(frame, x0, y0, w, h);
+                    bool changed = key || Differs(bits, stride, x0, y0, w, h);
                     if (changed)
                     {
-                        Copy(frame, x0, y0, w, h);
+                        Copy(bits, stride, x0, y0, w, h);
                         quality[index] = 1;
                         dirty++;
                     }
@@ -384,8 +452,6 @@ namespace Lazo
                 }
             }
             EncodedTile[] output = new EncodedTile[runs.Count];
-            IntPtr bits = frame.Bits;
-            int stride = frame.Stride;
             Parallel.For(0, runs.Count, i =>
             {
                 int[] r = runs[i];
@@ -394,25 +460,25 @@ namespace Lazo
             return new List<EncodedTile>(output);
         }
 
-        private bool Differs(FrameCapturer frame, int x, int y, int w, int h)
+        private bool Differs(IntPtr bits, int stride, int x, int y, int w, int h)
         {
             int bytes = w * 4;
             int prevStride = _width * 4;
             for (int row = 0; row < h; row++)
             {
-                IntPtr a = frame.Bits + (y + row) * frame.Stride + x * 4;
+                IntPtr a = bits + (y + row) * stride + x * 4;
                 IntPtr b = _previous + (y + row) * prevStride + x * 4;
                 if (Native.memcmp(a, b, (UIntPtr)bytes) != 0) return true;
             }
             return false;
         }
 
-        private void Copy(FrameCapturer frame, int x, int y, int w, int h)
+        private void Copy(IntPtr bits, int stride, int x, int y, int w, int h)
         {
             int bytes = w * 4;
             int prevStride = _width * 4;
             for (int row = 0; row < h; row++)
-                Native.CopyMemory(_previous + (y + row) * prevStride + x * 4, frame.Bits + (y + row) * frame.Stride + x * 4, (UIntPtr)bytes);
+                Native.CopyMemory(_previous + (y + row) * prevStride + x * 4, bits + (y + row) * stride + x * 4, (UIntPtr)bytes);
         }
 
         private static byte[] Compress(IntPtr bits, int stride, int x, int y, int w, int h, int quality)
@@ -473,14 +539,14 @@ namespace Lazo
         public static IntPtr EnterPerMonitorDpi()
         {
             try { return SetThreadDpiAwarenessContext(new IntPtr(-4)); }
-            catch { return IntPtr.Zero; }
+            catch (Exception ex) { DiagLog.Error("captura: no se pudo pasar el hilo a DPI por monitor (las coordenadas pueden salir escaladas)", ex); return IntPtr.Zero; }
         }
 
         public static void LeaveDpi(IntPtr previous)
         {
             if (previous == IntPtr.Zero) return;
             try { SetThreadDpiAwarenessContext(previous); }
-            catch { }
+            catch (Exception ex) { DiagLog.Error("captura: no se pudo restaurar el DPI del hilo", ex); }
         }
 
         [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);

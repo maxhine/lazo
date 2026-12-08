@@ -97,10 +97,11 @@ Tras `S` aceptado, quien comparte (cliente) envía:
 - `F` `i32` cursorX `i32` cursorY `i32` n, y n bloques `u16` x `u16` y `u16` w `u16` h `i32` longitud + JPEG
 - `K` (sigue viva) · `E` (fin)
 - `H` `u8` versión · `P` `u8` permisos · `D` `u8` permiso rechazado · `A` `u16` longitud + trazo
+- `V` `i32` cursorX `i32` cursorY `u8` banderas `i32` longitud + H.264 (versión 4, solo a quien lo pidió con `C`)
 
-Quien mira envía: `H` `u8` versión · `R` `u8` petición (con `0x80` = renunciar) · `A` `u16` longitud + trazo · `I` evento de entrada · `M` puntero (versión ≥ 2).
+Quien mira envía: `H` `u8` versión · `R` `u8` petición (con `0x80` = renunciar) · `A` `u16` longitud + trazo · `I` evento de entrada · `M` puntero (versión ≥ 2) · `Z` ajustar resolución (versión ≥ 3) · `C` `u8` capacidades (versión ≥ 4).
 
-Versiones del canal de retorno: `1` (0.5.0) y `2` (punteros colaborativos). Los paquetes `M` solo se cruzan si los dos lados saludaron con `2` o más; un lado de versión 1 nunca los recibe.
+Versiones del canal de retorno: `1` (0.5.0) y `2` (punteros colaborativos). Los paquetes `M` solo se cruzan si los dos lados saludaron con `2` o más; un lado de versión 1 nunca los recibe. La `3` añade `Z` (ajustar resolución) y la `4`, el vídeo H.264 (`C`/`V`, más abajo).
 
 - Quien mira → quien comparte: `M` `u8` visible · `u16` x · `u16` y (normalizadas). Solo mientras dibuja o controla; sin esos permisos se ignora.
 - Quien comparte → los demás que miran: `M` `u16` longitud + [`i32` id del visor · `u8` visible · `u16` x · `u16` y · `u8` color · nombre UTF‑8 (≤ 180 bytes)].
@@ -110,6 +111,18 @@ Permisos: `1` dibujar · `2` control · `4` control total del equipo (solo junto
 Evento `I`: `u8` tipo; `1` mover `u16 x` `u16 y`; `2`/`3` botón abajo/arriba `u8` botón (1 izq, 2 der, 3 centro) `u16 x` `u16 y`; `4` rueda `i16` delta `u16 x` `u16 y`; `5`/`6` tecla abajo/arriba `u16` código virtual de Windows. Coordenadas normalizadas 0–65535 sobre lo compartido. En macOS, ⌘ y ⌃ se envían como `VK_CONTROL` y ⌥ como `VK_MENU`; al recibir, `VK_CONTROL` se reproduce como ⌘.
 
 Trazos: `u8` tipo (1 empieza, 2 puntos, 3 borra, 4 borra todo) · `i32` id · [empieza: `u8` herramienta (1 lápiz, 2 marcador, 3 flecha, 4 recuadro, 5 láser: quien lo traza lo borra para todos 1,2 s después de levantar el mouse; no se envía a quien se une tarde y las versiones sin láser lo descartan) · `u32` color ARGB] · [empieza/puntos: `u16` n · n × (`u16` x · `u16` y)].
+
+### Vídeo H.264 (versión 4 del canal de retorno)
+
+Desde la versión `4` la imagen puede ir como vídeo H.264 en lugar de bloques JPEG. Es opcional y se negocia por visor, así que los equipos anteriores (y el Mac, que hoy saluda con `3`) siguen recibiendo `S`/`F` exactamente igual:
+
+1. Quien mira saluda con `H 4`. Quien comparte responde con su versión.
+2. Solo si quien comparte respondió `4` o más **y** el equipo que mira tiene decodificador H.264, quien mira envía `C` `u8` capacidades (bit 0 = decodifica H.264). Un emisor de versión 3 nunca recibe `C` (lo trataría como paquete desconocido).
+3. Quien comparte responde con `S` y, desde un fotograma clave, envía `V` `i32` cursorX `i32` cursorY `u8` banderas (bit 0 = fotograma clave IDR) `i32` longitud + unidad de acceso H.264 en Annex B. A quien acaba de pedir vídeo no se le envía ningún `V` hasta el primer IDR, que siempre lleva SPS y PPS.
+4. Si el cursor se mueve sin cambios de imagen, se envía `F` con `n = 0` (lo entienden todas las versiones).
+5. Quien mira puede repetir `C 1` para pedir otro fotograma clave (tras un error de decodificación) o enviar `C 0` para volver a JPEG. Si el codificador de quien comparte falla, vuelve solo a `S`/`F` con la imagen completa.
+
+El vídeo se codifica a un tamaño múltiplo de 16 repitiendo el último píxel; quien mira recorta a `S` desde la esquina superior izquierda. Los planos van en BT.709 de **rango completo** (Y y CbCr en 0–255), sin fotogramas B y con el codificador en modo de baja latencia: cada unidad que entra produce un fotograma al salir.
 
 ### Modos de control
 

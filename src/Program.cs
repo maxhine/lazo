@@ -24,6 +24,9 @@ namespace Lazo
         [STAThread]
         private static void Main(string[] args)
         {
+            // Comprobación de la ruta de vídeo en un proceso aparte (ver VideoSupport) y banco de latencia.
+            if (Array.IndexOf(args, "--video-probe") >= 0) { Environment.Exit(VideoSupport.RunProbeProcess()); return; }
+            if (Array.IndexOf(args, "--video-bench") >= 0) { Environment.Exit(VideoSupport.RunBench(180)); return; }
             if (Array.IndexOf(args, "--preview-wine") >= 0) Theme.Override = ThemeKind.Wine;
             if (Array.IndexOf(args, "--preview-noglass") >= 0) Theme.NoGlassOverride = true;
             foreach (string arg in args)

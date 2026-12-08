@@ -199,7 +199,7 @@ namespace Lazo
                     }
                 }
             }
-            catch { key = null; }
+            catch (Exception ex) { DiagLog.Error("identidad: no se pudo leer identity.key; se crea una clave nueva y los demás verán otra identidad", ex); key = null; }
             if (key == null)
             {
                 key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -268,7 +268,7 @@ namespace Lazo
                     _devices[parts[0]] = new PairedDevice { Id = parts[0], Fingerprint = parts[1], Name = parts[2], Since = since, Verified = parts.Length > 4 && parts[4] == "v" };
                 }
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Error("equipos conocidos: no se pudo leer paired.txt", ex); }
         }
 
         public PairedDevice Get(string id)
@@ -331,7 +331,7 @@ namespace Lazo
                 Directory.CreateDirectory(Path.GetDirectoryName(_path));
                 File.WriteAllLines(_path, _devices.Values.Select(d => d.Id + "|" + d.Fingerprint + "|" + Clean(d.Name) + "|" + d.Since.ToString("yyyy-MM-dd") + "|" + (d.Verified ? "v" : "")));
             }
-            catch { }
+            catch (Exception ex) { DiagLog.Error("equipos conocidos: no se pudo guardar paired.txt", ex); }
         }
 
         private static string Clean(string value)

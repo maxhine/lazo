@@ -10,8 +10,8 @@ using System.Threading.Tasks;
 using Lazo;
 
 /// <summary>
-/// Control remoto con contraseña y ajuste de resolución (docs/control-remoto.md), sin interfaz: derivación y prueba de la
-/// contraseña, almacén y bloqueo, elección del modo de pantalla y el paquete 'Z', y el reto completo entre dos motores de red
+/// Control remoto con contraseña (docs/control-remoto.md), sin interfaz: derivación y prueba de la
+/// contraseña, almacén y bloqueo, y el reto completo entre dos motores de red
 /// en el mismo equipo (contraseña correcta, errónea, desactivado, ocupado y bloqueo tras cinco fallos).
 /// </summary>
 internal static class RemoteSmoke
@@ -35,8 +35,6 @@ internal static class RemoteSmoke
             Derivation();
             Store(root);
             Lockout(root);
-            Picker();
-            Packet();
             if (args.Length > 0 && args[0] == "--sin-red") Console.WriteLine("(se omite la prueba de red)");
             else Network(root).GetAwaiter().GetResult();
         }
@@ -146,58 +144,6 @@ internal static class RemoteSmoke
     }
 
     // ── Modo de pantalla ────────────────────────────────────────────────
-
-    private static List<DisplayMode> Modes()
-    {
-        int[][] sizes =
-        {
-            new[] { 800, 600 }, new[] { 1024, 768 }, new[] { 1280, 720 }, new[] { 1280, 1024 }, new[] { 1366, 768 },
-            new[] { 1600, 900 }, new[] { 1680, 1050 }, new[] { 1920, 1080 }, new[] { 2560, 1440 }, new[] { 3840, 2160 }
-        };
-        List<DisplayMode> modes = new List<DisplayMode>();
-        foreach (int[] size in sizes)
-        {
-            modes.Add(new DisplayMode(size[0], size[1], 60));
-            modes.Add(new DisplayMode(size[0], size[1], 144));
-        }
-        modes.Add(new DisplayMode(640, 480, 60));
-        return modes;
-    }
-
-    private static string Pick(IList<DisplayMode> modes, int w, int h, int frequency)
-    {
-        DisplayMode chosen;
-        return DisplayModePicker.Choose(modes, w, h, frequency, out chosen) ? chosen.ToString() : "ninguno";
-    }
-
-    private static void Picker()
-    {
-        List<DisplayMode> modes = Modes();
-        Check(Pick(modes, 1700, 950, 60) == "1600×900@60", "ventana 1700×950: el mayor modo 16:9 que cabe es 1600×900");
-        Check(Pick(modes, 1920, 1080, 60) == "1920×1080@60", "ventana 1920×1080: justo ese modo");
-        Check(Pick(modes, 3840, 2160, 60) == "3840×2160@60", "ventana 3840×2160: el modo nativo");
-        Check(Pick(modes, 5000, 2800, 60) == "3840×2160@60", "ventana más grande que todo: el mayor modo de su proporción");
-        Check(Pick(modes, 1280, 800, 60) == "1680×1050@60" || Pick(modes, 1280, 800, 60) == "1280×720@60", "ventana 16:10: respeta la proporción o la más cercana");
-        Check(Pick(modes, 1700, 1050, 60) == "1680×1050@60", "ventana 1700×1050 (16:10): 1680×1050");
-        Check(Pick(modes, 700, 400, 60) == "1280×720@60", "ventana más pequeña que todo: el más pequeño de su proporción, sin modos diminutos");
-        Check(Pick(modes, 1000, 750, 60) == "1024×768@60" || Pick(modes, 1000, 750, 60) == "800×600@60", "ventana 4:3 pequeña: un modo 4:3");
-        Check(Pick(modes, 2000, 1000, 60) == "1600×900@60", "ventana 2:1: ninguna proporción parecida, la más cercana que quepa");
-        Check(Pick(modes, 1920, 1080, 144) == "1920×1080@144", "conserva el refresco actual si ese tamaño lo ofrece");
-        List<DisplayMode> only = new List<DisplayMode> { new DisplayMode(1920, 1080, 75), new DisplayMode(1920, 1080, 60) };
-        Check(Pick(only, 1920, 1080, 144) == "1920×1080@75", "si no ofrece el refresco actual, el más alto");
-        Check(Pick(new List<DisplayMode>(), 1920, 1080, 60) == "ninguno", "sin modos no hay elección");
-        Check(Pick(modes, 0, 0, 60) == "ninguno", "un tamaño pedido de cero no elige nada");
-    }
-
-    private static void Packet()
-    {
-        byte[] p = ResolutionRequest.Packet(1920, 1080);
-        Check(p.Length == 5 && p[0] == (byte)'Z' && p[1] == 0x80 && p[2] == 0x07 && p[3] == 0x38 && p[4] == 0x04, "'Z' 1920×1080 = 5A 80 07 38 04");
-        byte[] zero = ResolutionRequest.Packet(0, 0);
-        Check(zero.SequenceEqual(new byte[] { (byte)'Z', 0, 0, 0, 0 }), "'Z' 0 0 restaura");
-        byte[] clamp = ResolutionRequest.Packet(70000, -5);
-        Check(clamp.SequenceEqual(new byte[] { (byte)'Z', 0xFF, 0xFF, 0, 0 }), "los valores fuera de rango se recortan");
-    }
 
     // ── Red: reto completo entre dos motores ─────────────────────────────
 

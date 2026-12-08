@@ -1,4 +1,4 @@
-# Control remoto con contraseña y ajuste de resolución (Lazo 0.6.1)
+# Control remoto con contraseña (Lazo 0.6.1)
 
 Dos funciones nuevas sobre el canal cifrado LAZO3 (`protocolo-seguro.md`). Este documento es la especificación común de Windows (C#) y macOS (Swift).
 
@@ -40,30 +40,20 @@ anfitrión → visor  : u8 resultado  (1 = correcto, 0 = contraseña incorrecta;
 ### Visor
 
 - Entrada **Control remoto** (Windows: tarjeta en Utilidades o botón en la barra; Mac: botón en la cabecera de Lazo): elegir equipo y escribir la contraseña. No se guarda.
-- Al conectar se abre la ventana de pantalla compartida (en Mac, un `ViewerPane` en `StageWindow`) ya en **modo control** y con «Ajustar resolución» disponible.
+- Al conectar se abre la ventana de pantalla compartida (en Mac, un `ViewerPane` en `StageWindow`) ya en **modo control**.
 
-## 2. Ajuste de resolución (canal de retorno versión 3)
+## 2. Sin ajuste de resolución
 
-`BackChannelVersion` pasa de 2 a 3. Quien mira puede pedir que la pantalla compartida **se ajuste al tamaño de su ventana**, como el escritorio remoto.
+Lazo **nunca cambia la resolución** del monitor de quien comparte. El visor escala la imagen a su ventana conservando la proporción (Windows: `Viewbox Stretch=Uniform`; Mac: escalado con proporción), así que el otro equipo sigue con su resolución de siempre.
 
-```
-visor → emisor : 'Z' · u16 ancho · u16 alto   (píxeles que quiere ver, little endian; 0,0 = restaurar)
-```
-
-- Solo se envía si el emisor saludó con versión ≥ 3 y el visor tiene el permiso de control.
-- Emisor Windows: elige, entre los modos de pantalla que ofrece el monitor compartido, el de **mayor área que no supere lo pedido** y cuya proporción se parezca más a la pedida (tolerancia 6 %); si no hay ninguno, el más cercano por arriba. Lo aplica con `ChangeDisplaySettingsEx(..., CDS_FULLSCREEN)`: el cambio es temporal y Windows lo revierte si Lazo se cierra. Guarda el modo original y lo restaura cuando: llega `Z 0 0`, el visor suelta el control, el visor se va, o la transmisión termina. Un cambio de modo hace que el emisor envíe `S` nuevo con el tamaño nuevo (la captura ya reacciona a los cambios de tamaño).
-- Emisor Mac: ignora `Z` (no cambia la resolución del Mac).
-- Si el visor cambia el tamaño de su ventana, repite `Z` tras 500 ms sin cambios.
-- Solo se permite cambiar la pantalla que se comparte, nunca otra, y no más de un cambio por segundo.
+El canal de retorno sigue en la versión 3. Versiones anteriores del visor podían mandar `'Z' · u16 ancho · u16 alto` para pedir el ajuste: el emisor lee esos 4 bytes y los descarta, así que la conexión sigue funcionando con visores antiguos.
 
 ## 3. Interfaz
 
 - Windows, Ajustes: sección **Control remoto** (interruptor, contraseña, «Cambiar contraseña»), y el estado de la sesión activa con **Terminar**.
 - Mac: lo mismo en Ajustes › Control remoto (anfitrión) y botón «Control remoto» (visor).
-- Visor, durante el control: botón «Ajustar resolución» (interruptor) en la barra.
 - En modo control solo se ve **un** puntero: el del sistema local del visor. El cursor remoto que viaja en los paquetes `F` se oculta mientras se controla.
 
 ## 4. Pruebas
 
 - `tests/interop` (C# ↔ Swift): reto/prueba en los dos sentidos, contraseña errónea, bloqueo tras 5 fallos.
-- `Z`: solo el emisor de Windows lo atiende; se prueba el cálculo del modo elegido con una lista de modos sintética.

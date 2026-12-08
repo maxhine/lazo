@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 
@@ -11,6 +12,26 @@ namespace Lazo
     internal static class DiagLog
     {
         private static readonly object Gate = new object();
+        private static readonly Dictionary<string, DateTime> LastError = new Dictionary<string, DateTime>();
+
+        /// <summary>
+        /// Registra una excepción atrapada que antes se callaba. Para no llenar el registro con bucles de red, el mismo
+        /// lugar con el mismo tipo de error se anota como mucho una vez por minuto.
+        /// </summary>
+        public static void Error(string where, Exception ex)
+        {
+            if (ex == null) return;
+            string key = where + "|" + ex.GetType().FullName;
+            DateTime now = DateTime.UtcNow;
+            lock (Gate)
+            {
+                DateTime last;
+                if (LastError.TryGetValue(key, out last) && (now - last).TotalSeconds < 60) return;
+                if (LastError.Count > 256) LastError.Clear();
+                LastError[key] = now;
+            }
+            Write(where + ": " + ex.GetType().Name + ": " + ex.Message);
+        }
 
         public static string Path
         {

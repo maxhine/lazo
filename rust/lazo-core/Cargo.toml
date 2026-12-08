@@ -1,0 +1,36 @@
+[package]
+name = "lazo-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "Núcleo compartido de Lazo (prueba de concepto): canal cifrado LAZO4 sobre Noise XX, con FFI en C para C# y Swift."
+license = "UNLICENSED"
+publish = false
+
+[lib]
+name = "lazo_core"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]
+snow = { version = "0.10.3", default-features = false, features = ["std", "use-aes-gcm", "use-sha2", "use-curve25519", "use-getrandom"] }
+sha2 = "0.10"
+zeroize = "1"
+curve25519-dalek = { version = "5.1", default-features = false, features = ["precomputed-tables"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"   # las funciones FFI atrapan los pánicos con catch_unwind
+strip = "symbols"
+
+# Dependencias optimizadas también en depuración: las pruebas de criptografía corren 10× más rápido.
+[profile.dev.package."*"]
+opt-level = 3
+
+[dev-dependencies]
+# Solo para examples/bench.rs: reproduce los registros de LAZO3 (AES-256-CBC + HMAC-SHA256) y compararlos.
+aes = "0.8"
+cbc = "0.1"
+hmac = "0.12"
+snow = { version = "0.10.3", default-features = false, features = ["std", "use-aes-gcm", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }

@@ -89,7 +89,7 @@ namespace Lazo
                     _stream.Flush();
                 }
             }
-            catch { Close(); }
+            catch (Exception ex) { DiagLog.Error("control remoto: no se pudo enviar al equipo controlado", ex); Close(); }
         }
     }
 

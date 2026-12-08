@@ -172,9 +172,6 @@ final class BackChannel {
 final class ViewerState: ObservableObject {
     @Published var status = "Conectando…"
     @Published var canAsk = false
-    /// El emisor entiende «ajustar resolución» (canal de retorno v3) y estoy controlando.
-    @Published var canFit = false
-    @Published var fit = false
     @Published var granted: UInt8 = 0
     @Published var asking: UInt8 = 0
     @Published var mode: ViewerPane.Mode = .watch
@@ -211,7 +208,6 @@ final class ViewerPane: NSView {
     var sizeKnown: ((Int, Int) -> Void)?
     private(set) var frameSize = CGSize.zero
     private var gotFrame = false
-    private var fitPending = false
 
     /// En la tira del mosaico: sin barra, con el nombre de quien comparte.
     var compact = false {
@@ -292,8 +288,6 @@ final class ViewerPane: NSView {
         if !gotFrame && !patches.isEmpty {
             gotFrame = true
             DiagLog.write("visor \(sender): llegó el primer fotograma")
-            // El ajuste de resolución espera a que ya se vea algo: cambiar el monitor remoto durante el arranque podía dejar la pantalla en negro.
-            if fitPending { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.sendFit() } }
         }
         if changed { frames += 1 }
         if Date().timeIntervalSince(statStart) >= 1 {
@@ -322,38 +316,7 @@ final class ViewerPane: NSView {
 
     func backChannelReady(_ version: UInt8) {
         sharerVersion = version
-        state.canFit = version >= 3
         if back != nil { state.canAsk = true }
-    }
-
-    /// «Ajustar resolución»: pide que la pantalla compartida tome el tamaño de esta ventana (en píxeles). Apagado: la restaura.
-    func toggleFit() {
-        guard sharerVersion >= 3, state.mode == .control else { return }
-        state.fit.toggle()
-        sendFit()
-    }
-
-    private var fitTimer: Timer?
-
-    private func sendFit() {
-        guard let back, sharerVersion >= 3 else { return }
-        if state.fit && !gotFrame { fitPending = true; return }
-        fitPending = false
-        var w: UInt16 = 0, h: UInt16 = 0
-        if state.fit {
-            let scale = window?.backingScaleFactor ?? 2
-            let rect = frameView.bounds
-            w = UInt16(min(8192, max(320, Int(rect.width * scale)))); h = UInt16(min(8192, max(240, Int(rect.height * scale))))
-        }
-        back.send(Data([UInt8(ascii: "Z"), UInt8(w & 255), UInt8(w >> 8), UInt8(h & 255), UInt8(h >> 8)]))
-    }
-
-    /// Si cambia el tamaño de la ventana con el ajuste activo, se vuelve a pedir tras 0,5 s sin cambios.
-    override func layout() {
-        super.layout()
-        guard state.fit else { return }
-        fitTimer?.invalidate()
-        fitTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in Task { @MainActor in self?.sendFit() } }
     }
 
     /// Mi puntero, para que quien comparte y los demás lo vean (solo si quien comparte lo entiende y puedo dibujar o controlar).
@@ -407,17 +370,11 @@ final class ViewerPane: NSView {
     }
 
     func setMode(_ mode: Mode) {
-        if state.mode == .control && mode != .control {
-            releaseInput()
-            if state.fit { state.fit = false; sendFit() }
-        }
+        if state.mode == .control && mode != .control { releaseInput() }
         if mode == .watch && state.mode != .watch { sendPointer(false, 0, 0) }
-        let entering = mode == .control && state.mode != .control
         state.mode = mode
         annotations.drawing = mode == .draw
         frameView.controlling = mode == .control
-        // Al empezar a controlar, la otra pantalla toma el tamaño de esta ventana (si el ajuste está activo y el emisor lo entiende).
-        if entering && Prefs.shared.autoFit && state.canFit && !state.fit { state.fit = true; sendFit() }
         window?.makeFirstResponder(mode == .draw ? annotations : frameView)
     }
 
@@ -631,10 +588,6 @@ struct ViewerBar: View {
                               active: state.mode == .draw, waiting: state.asking & SharePermission.draw != 0) { pane.drawClicked() }
                     barButton("cursorarrow.rays", state.granted & SharePermission.control != 0 ? "Soltar el control" : "Controlar el equipo (pide permiso)",
                               active: state.mode == .control, waiting: state.asking & SharePermission.control != 0) { pane.controlClicked() }
-                }
-                if state.canFit && state.mode == .control {
-                    barButton("rectangle.expand.vertical", state.fit ? "Restaurar la resolución de la otra pantalla" : "Ajustar la resolución de la otra pantalla a esta ventana",
-                              active: state.fit, waiting: false) { pane.toggleFit() }
                 }
                 barButton("arrow.up.left.and.arrow.down.right", "Pantalla completa", active: false, waiting: false) { pane.fullRequested?() }
                 barButton("xmark", "Cerrar", active: false, waiting: false) { pane.closeRequested?() }
