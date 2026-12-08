@@ -616,7 +616,7 @@ final class ScreenShareSession: NSObject, SCStreamOutput, SCStreamDelegate {
                         injector.apply(event)
                     }
                 case UInt8(ascii: "Z"):
-                    // Ajustar la resolución al tamaño del visor (v3): este Mac no cambia su resolución, solo lee y descarta el paquete.
+                    // Petición de ajustar la resolución de visores antiguos: Lazo nunca cambia la resolución, se lee y se descarta.
                     _ = try input.u16(); _ = try input.u16()
                 case UInt8(ascii: "M"):
                     let visible = try input.u8() != 0
