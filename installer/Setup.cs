@@ -20,14 +20,14 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("Lazo")]
 [assembly: AssemblyCompany("Jhon Andrew")]
 [assembly: AssemblyCopyright("© 2026 Jhon Andrew")]
-[assembly: AssemblyVersion("0.7.3.0")]
-[assembly: AssemblyFileVersion("0.7.3.0")]
+[assembly: AssemblyVersion("0.7.4.0")]
+[assembly: AssemblyFileVersion("0.7.4.0")]
 
 namespace LazoInstaller
 {
     internal static class Program
     {
-        public const string Version = "0.7.3";
+        public const string Version = "0.7.4";
 
         [STAThread]
         private static void Main(string[] args)
