@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -14,8 +15,11 @@ using Path = System.Windows.Shapes.Path;
 using System.Windows.Threading;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("Lazo Installer")]
+[assembly: AssemblyTitle("Instalador de Lazo")]
+[assembly: AssemblyDescription("Instala Lazo: transferencia de archivos, chat y pantalla compartida en la red local")]
+[assembly: AssemblyProduct("Lazo")]
 [assembly: AssemblyCompany("Jhon Andrew")]
+[assembly: AssemblyCopyright("© 2026 Jhon Andrew")]
 [assembly: AssemblyVersion("0.7.2.0")]
 [assembly: AssemblyFileVersion("0.7.2.0")]
 
@@ -382,6 +386,7 @@ namespace LazoInstaller
     internal static class InstallWork
     {
         private const string AppName = "Lazo";
+        private const string ConverterName = "tps2rin.exe";
         private const string TcpRule = "Lazo transferencia TCP";
         private const string UdpRule = "Lazo descubrimiento UDP";
         private const string UninstallKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Lazo";
@@ -463,6 +468,13 @@ namespace LazoInstaller
                 else File.Move(next, app);
             }
             finally { if (File.Exists(next)) File.Delete(next); }
+            // TPS2RIN (Topcon) va junto a Lazo.exe; Lazo ya no lo lleva dentro ni lo extrae a %TEMP%.
+            using (Stream resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("Lazo.Converter"))
+            {
+                if (resource != null)
+                    using (FileStream output = new FileStream(System.IO.Path.Combine(folder, ConverterName), FileMode.Create, FileAccess.Write, FileShare.None))
+                        resource.CopyTo(output);
+            }
             File.Copy(Assembly.GetExecutingAssembly().Location, uninstall, true);
             CreateShortcut(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "Lazo.lnk"), app);
             string desktopLink = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "Lazo.lnk");
@@ -521,6 +533,8 @@ namespace LazoInstaller
             if (File.Exists(startLink)) File.Delete(startLink);
             if (File.Exists(desktopLink)) File.Delete(desktopLink);
             if (File.Exists(app)) File.Delete(app);
+            string converter = System.IO.Path.Combine(folder, ConverterName);
+            if (File.Exists(converter)) File.Delete(converter);
             if (File.Exists(uninstaller))
             {
                 if (!MoveFileEx(uninstaller, null, DelayUntilReboot))
@@ -554,51 +568,136 @@ namespace LazoInstaller
             }
         }
 
+        // Las reglas se crean con la API COM del Firewall de Windows (HNetCfg.FwPolicy2), no lanzando netsh.exe oculto:
+        // un instalador elevado que ejecuta comandos de consola sin ventana es lo que los antivirus asocian a troyanos.
+        private const int ProtocolTcp = 6, ProtocolUdp = 17, DirectionIn = 1, ActionAllow = 1, ProfilePrivate = 2;
+
+        private static object FirewallRules(out object policy)
+        {
+            Type type = Type.GetTypeFromProgID("HNetCfg.FwPolicy2");
+            if (type == null) throw new InvalidOperationException("El Firewall de Windows no está disponible.");
+            policy = Activator.CreateInstance(type);
+            return Get(policy, "Rules");
+        }
+
         private static void AddRule(string name, string program, string protocol, string port)
         {
-            RunNetsh("advfirewall firewall add rule name=\"" + name + "\" dir=in action=allow " +
-                "program=\"" + program + "\" protocol=" + protocol + " localport=" + port +
-                " profile=private remoteip=localsubnet");
+            Type type = Type.GetTypeFromProgID("HNetCfg.FWRule");
+            if (type == null) throw new InvalidOperationException("El Firewall de Windows no está disponible.");
+            object policy = null, rules = null, rule = Activator.CreateInstance(type);
+            try
+            {
+                Set(rule, "Name", name);
+                Set(rule, "Description", "Permite a Lazo recibir conexiones de equipos de la red local.");
+                Set(rule, "Grouping", AppName);
+                Set(rule, "ApplicationName", program);
+                Set(rule, "Protocol", protocol == "UDP" ? ProtocolUdp : ProtocolTcp);
+                Set(rule, "LocalPorts", port);
+                Set(rule, "RemoteAddresses", "LocalSubnet");
+                Set(rule, "Direction", DirectionIn);
+                Set(rule, "Action", ActionAllow);
+                Set(rule, "Profiles", ProfilePrivate);
+                Set(rule, "Enabled", true);
+                rules = FirewallRules(out policy);
+                Call(rules, "Add", BindingFlags.InvokeMethod, rule);
+            }
+            finally { Release(rule); Release(rules); Release(policy); }
         }
 
         private static void DeleteRule(string name)
         {
-            RunNetsh("advfirewall firewall delete rule name=\"" + name + "\"", false);
-        }
-
-        private static void RunNetsh(string arguments, bool required = true)
-        {
-            ProcessStartInfo start = new ProcessStartInfo(System.IO.Path.Combine(Environment.SystemDirectory, "netsh.exe"), arguments)
-            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-            using (Process process = Process.Start(start))
-            {
-                string output = process.StandardOutput.ReadToEnd();
-                string error = process.StandardError.ReadToEnd();
-                process.WaitForExit();
-                if (required && process.ExitCode != 0) throw new InvalidOperationException((error + " " + output).Trim());
-            }
-        }
-
-        private static void CreateShortcut(string path, string target)
-        {
-            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
-            if (shellType == null) throw new InvalidOperationException("Windows Script Host no está disponible para crear accesos directos.");
-            object shell = Activator.CreateInstance(shellType);
-            object shortcut = null;
+            object policy = null, rules = null;
             try
             {
-                shortcut = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { path });
-                Type type = shortcut.GetType();
-                type.InvokeMember("TargetPath", BindingFlags.SetProperty, null, shortcut, new object[] { target });
-                type.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, shortcut, new object[] { System.IO.Path.GetDirectoryName(target) });
-                type.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { "Transferencia local de archivos" });
-                type.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, new object[0]);
+                rules = FirewallRules(out policy);
+                // Remove quita una regla por llamada; puede haber copias de instalaciones anteriores.
+                for (int i = 0; i < 32 && RuleExists(rules, name); i++)
+                    Call(rules, "Remove", BindingFlags.InvokeMethod, name);
             }
-            finally
+            finally { Release(rules); Release(policy); }
+        }
+
+        /// <summary>Para la prueba del instalador: indica si existe una regla con ese nombre.</summary>
+        internal static bool RuleExists(string name)
+        {
+            object policy = null, rules = null;
+            try { rules = FirewallRules(out policy); return RuleExists(rules, name); }
+            finally { Release(rules); Release(policy); }
+        }
+
+        private static bool RuleExists(object rules, string name)
+        {
+            try
             {
-                if (shortcut != null) Marshal.FinalReleaseComObject(shortcut);
-                Marshal.FinalReleaseComObject(shell);
+                Release(Call(rules, "Item", BindingFlags.InvokeMethod, name));
+                return true;
             }
+            catch (FileNotFoundException) { return false; }
+            catch (COMException) { return false; }
+        }
+
+        private static object Get(object target, string property)
+        {
+            return Call(target, property, BindingFlags.GetProperty);
+        }
+
+        private static void Set(object target, string property, object value)
+        {
+            Call(target, property, BindingFlags.SetProperty, value);
+        }
+
+        /// <summary>Llama por IDispatch y deja ver el error real del firewall en vez de TargetInvocationException.</summary>
+        private static object Call(object target, string member, BindingFlags kind, params object[] arguments)
+        {
+            try { return target.GetType().InvokeMember(member, kind, null, target, arguments.Length == 0 ? null : arguments); }
+            catch (TargetInvocationException ex) { if (ex.InnerException != null) throw ex.InnerException; throw; }
+        }
+
+        private static void Release(object com)
+        {
+            if (com != null && Marshal.IsComObject(com)) Marshal.FinalReleaseComObject(com);
+        }
+
+        // Accesos directos con IShellLink, la interfaz nativa de Windows, en lugar de WScript.Shell (Windows Script Host),
+        // que es lo que usan los scripts maliciosos y los antivirus vigilan.
+        private static void CreateShortcut(string path, string target)
+        {
+            IShellLinkW link = (IShellLinkW)new ShellLink();
+            try
+            {
+                link.SetPath(target);
+                link.SetWorkingDirectory(System.IO.Path.GetDirectoryName(target));
+                link.SetDescription("Transferencia local de archivos");
+                link.SetIconLocation(target, 0);
+                ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(path, true);
+            }
+            finally { Marshal.FinalReleaseComObject(link); }
+        }
+
+        [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+        private class ShellLink { }
+
+        [ComImport, InterfaceType(ComInterfaceType.InterfaceIsIUnknown), Guid("000214F9-0000-0000-C000-000000000046")]
+        private interface IShellLinkW
+        {
+            void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder file, int max, IntPtr data, int flags);
+            void GetIDList(out IntPtr list);
+            void SetIDList(IntPtr list);
+            void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder name, int max);
+            void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string name);
+            void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder directory, int max);
+            void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string directory);
+            void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder arguments, int max);
+            void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string arguments);
+            void GetHotkey(out short hotkey);
+            void SetHotkey(short hotkey);
+            void GetShowCmd(out int show);
+            void SetShowCmd(int show);
+            void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int max, out int index);
+            void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path, int index);
+            void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, int reserved);
+            void Resolve(IntPtr window, int flags);
+            void SetPath([MarshalAs(UnmanagedType.LPWStr)] string file);
         }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]

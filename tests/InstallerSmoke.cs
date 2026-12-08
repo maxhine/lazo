@@ -34,6 +34,27 @@ internal static class InstallerSmoke
             if (!File.Exists(link)) throw new Exception("No se pudo crear el acceso directo.");
         }
         finally { if (File.Exists(link)) File.Delete(link); }
+        using (Stream converter = setup.GetManifestResourceStream("Lazo.Converter"))
+            if (converter == null || converter.Length == 0) throw new Exception("El instalador no contiene tps2rin.exe.");
+        if (Array.IndexOf(args, "--firewall") >= 0) Firewall(work);
         Console.WriteLine("OK: instalador autónomo con Lazo.exe íntegro (" + embedded.Length + " bytes)");
+    }
+
+    /// <summary>Crea y borra una regla de prueba con la API COM del firewall (requiere administrador; en la CI lo es).</summary>
+    private static void Firewall(Type work)
+    {
+        const string name = "Lazo prueba del instalador";
+        MethodInfo add = work.GetMethod("AddRule", BindingFlags.NonPublic | BindingFlags.Static);
+        MethodInfo delete = work.GetMethod("DeleteRule", BindingFlags.NonPublic | BindingFlags.Static);
+        MethodInfo exists = work.GetMethod("RuleExists", BindingFlags.NonPublic | BindingFlags.Static, null, new[] { typeof(string) }, null);
+        try
+        {
+            add.Invoke(null, new object[] { name, @"C:\Program Files\Lazo\Lazo.exe", "TCP", "48352" });
+            add.Invoke(null, new object[] { name, @"C:\Program Files\Lazo\Lazo.exe", "UDP", "48351" });
+            if (!(bool)exists.Invoke(null, new object[] { name })) throw new Exception("No se creó la regla del firewall.");
+        }
+        finally { delete.Invoke(null, new object[] { name }); }
+        if ((bool)exists.Invoke(null, new object[] { name })) throw new Exception("No se borraron las reglas de prueba del firewall.");
+        Console.WriteLine("OK: reglas del firewall con la API COM");
     }
 }

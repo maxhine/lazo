@@ -1,4 +1,4 @@
-param([string]$BinDirectory = '')
+param([string]$BinDirectory = '',[switch]$Firewall)
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
@@ -13,5 +13,5 @@ $installer = Join-Path $project 'dist\Lazo-Setup-0.7.2.exe'
 $application = Join-Path $bin 'Lazo.exe'
 if (!(Test-Path -LiteralPath $installer)) { throw 'No existe el instalador 0.7.2; créalo antes de probarlo.' }
 if (!(Test-Path -LiteralPath $application)) { throw 'No existe el binario de Lazo; compila antes de probar el instalador.' }
-& $test $installer $application
+if ($Firewall) { & $test $installer $application --firewall } else { & $test $installer $application }
 if ($LASTEXITCODE -ne 0) { throw 'Falló la prueba del instalador.' }

@@ -25,6 +25,12 @@ namespace Lazo
             _folder = Path.Combine(Path.GetTempPath(), "lazo-tps-" + Guid.NewGuid().ToString("N"));
         }
 
+        /// <summary>Ruta de tps2rin.exe: en la misma carpeta que Lazo.exe.</summary>
+        public static string ConverterPath
+        {
+            get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "tps2rin.exe"); }
+        }
+
         public static TpsObservation Analyze(string input, CancellationToken token)
         {
             TpsObservation result = new TpsObservation(input);
@@ -44,12 +50,11 @@ namespace Lazo
         private void Run(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
-            string executable = Path.Combine(_folder, "tps2rin.exe");
-            using (Stream converter = typeof(TpsObservation).Assembly.GetManifestResourceStream("Lazo.Tps2Rin"))
-            {
-                if (converter == null) throw new InvalidOperationException("Este binario de Lazo no contiene el conversor GNSS.");
-                using (FileStream file = File.Create(executable)) converter.CopyTo(file);
-            }
+            // TPS2RIN se instala junto a Lazo.exe (Archivos de programa). Antes iba incrustado y se extraía a %TEMP% para
+            // ejecutarlo, que es justo lo que hacen los troyanos «dropper» y lo que los antivirus castigan.
+            string executable = ConverterPath;
+            if (!File.Exists(executable))
+                throw new InvalidOperationException("No se encontró tps2rin.exe junto a Lazo.exe. Reinstala Lazo con el instalador.");
             var start = new ProcessStartInfo
             {
                 FileName = executable,
