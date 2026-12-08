@@ -62,6 +62,16 @@ jobs:
           path: bin/release/Lazo.exe
           if-no-files-found: error
 
+      - name: Crear el instalador de Windows
+        run: ./scripts/build-installer.ps1 -SkipBuild -BinDirectory bin/release
+
+      - name: Guardar el instalador de Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lazo-Setup-windows
+          path: dist/Lazo-Setup-*.exe
+          if-no-files-found: error
+
   mac:
     name: Mac (Swift)
     runs-on: macos-latest
@@ -83,3 +93,13 @@ jobs:
 
       - name: Interoperabilidad Windows ↔ Mac (red, chat, control remoto)
         run: zsh scripts/test-interop.sh
+
+      - name: Crear el instalador de Mac (.dmg, firma ad hoc)
+        run: zsh scripts/build-mac.sh
+
+      - name: Guardar el instalador de Mac
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lazo-mac
+          path: dist/Lazo-*-mac.dmg
+          if-no-files-found: error
