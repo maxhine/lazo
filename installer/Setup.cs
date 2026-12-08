@@ -479,26 +479,21 @@ namespace LazoInstaller
             string uninstall = System.IO.Path.Combine(folder, "Uninstall.exe");
             EnsureClosed(forceClose);
             Directory.CreateDirectory(folder);
-            string next = System.IO.Path.Combine(folder, "Lazo.exe.new");
+            RemoveLeftovers(folder);
             using (Stream resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("Lazo.Payload"))
             {
                 if (resource == null) throw new InvalidOperationException("El instalador no contiene Lazo.exe.");
-                using (FileStream output = new FileStream(next, FileMode.Create, FileAccess.Write, FileShare.None)) resource.CopyTo(output);
+                PutFile(app, resource, null);
             }
-            try
-            {
-                if (File.Exists(app)) File.Replace(next, app, null);
-                else File.Move(next, app);
-            }
-            finally { if (File.Exists(next)) File.Delete(next); }
             // TPS2RIN (Topcon) va junto a Lazo.exe; Lazo ya no lo lleva dentro ni lo extrae a %TEMP%.
             using (Stream resource = Assembly.GetExecutingAssembly().GetManifestResourceStream("Lazo.Converter"))
             {
-                if (resource != null)
-                    using (FileStream output = new FileStream(System.IO.Path.Combine(folder, ConverterName), FileMode.Create, FileAccess.Write, FileShare.None))
-                        resource.CopyTo(output);
+                if (resource != null) PutFile(System.IO.Path.Combine(folder, ConverterName), resource, null);
             }
-            File.Copy(Assembly.GetExecutingAssembly().Location, uninstall, true);
+            // Si quien corre es el propio Uninstall.exe instalado, no hay nada que copiar.
+            string self = System.IO.Path.GetFullPath(Assembly.GetExecutingAssembly().Location);
+            if (!String.Equals(self, System.IO.Path.GetFullPath(uninstall), StringComparison.OrdinalIgnoreCase))
+                PutFile(uninstall, null, self);
             CreateShortcut(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "Lazo.lnk"), app);
             string desktopLink = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory), "Lazo.lnk");
             if (desktop) CreateShortcut(desktopLink, app);
@@ -534,6 +529,57 @@ namespace LazoInstaller
             }
             catch (Exception ex) { warning = "Lazo se instaló, pero el firewall no quedó configurado: " + ex.Message; }
             return warning;
+        }
+
+        /// <summary>
+        /// Deja <paramref name="target"/> con el contenido nuevo (de <paramref name="content"/> o copiado de
+        /// <paramref name="source"/>) aunque el archivo viejo sea de solo lectura o esté abierto. Windows no deja
+        /// sobrescribir ni borrar un .exe en ejecución («Access to the path … is denied»), pero sí renombrarlo:
+        /// el viejo se aparta con otro nombre y se borra al reiniciar.
+        /// </summary>
+        private static void PutFile(string target, Stream content, string source)
+        {
+            string next = target + ".new";
+            try
+            {
+                if (File.Exists(next)) { File.SetAttributes(next, FileAttributes.Normal); File.Delete(next); }
+                if (content != null)
+                    using (FileStream output = new FileStream(next, FileMode.CreateNew, FileAccess.Write, FileShare.None)) content.CopyTo(output);
+                else
+                    File.Copy(source, next, false);
+                File.SetAttributes(next, FileAttributes.Normal);
+                if (File.Exists(target))
+                {
+                    File.SetAttributes(target, FileAttributes.Normal);
+                    try { File.Replace(next, target, null); return; }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    if (File.Exists(target) && File.Exists(next))
+                    {
+                        string aside = target + "." + Guid.NewGuid().ToString("N").Substring(0, 8) + ".old";
+                        File.Move(target, aside);
+                        MoveFileEx(aside, null, DelayUntilReboot);
+                    }
+                    else if (!File.Exists(next)) return;
+                }
+                File.Move(next, target);
+            }
+            finally
+            {
+                try { if (File.Exists(next)) File.Delete(next); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        /// <summary>Borra los archivos que una instalación anterior tuvo que apartar porque estaban abiertos.</summary>
+        private static void RemoveLeftovers(string folder)
+        {
+            foreach (string pattern in new[] { "*.old", "*.new" })
+                foreach (string file in Directory.GetFiles(folder, pattern))
+                {
+                    try { File.SetAttributes(file, FileAttributes.Normal); File.Delete(file); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
         }
 
         public static string Uninstall()
