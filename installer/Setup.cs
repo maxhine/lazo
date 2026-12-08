@@ -143,7 +143,30 @@ namespace LazoInstaller
             Child = row;
             MouseEnter += (s, e) => Background = Look.Soft;
             MouseLeave += (s, e) => Background = Brushes.Transparent;
-            MouseLeftButtonUp += (s, e) => { if (IsEnabled) Set(!_on, true); };
+            // La ventana se arrastra con MouseLeftButtonDown sobre cualquier Border o TextBlock,
+            // y DragMove se queda con el ratón hasta soltarlo: el MouseLeftButtonUp nunca llegaba
+            // y el interruptor no cambiaba. El interruptor se queda con el clic y lo cierra él.
+            Focusable = true;
+            FocusVisualStyle = null;
+            MouseLeftButtonDown += (s, e) =>
+            {
+                e.Handled = true;
+                if (!IsEnabled) return;
+                Focus();
+                CaptureMouse();
+            };
+            MouseLeftButtonUp += (s, e) =>
+            {
+                if (!IsMouseCaptured) return;
+                e.Handled = true;
+                ReleaseMouseCapture();
+                Point at = e.GetPosition(this);
+                if (IsEnabled && at.X >= 0 && at.Y >= 0 && at.X <= ActualWidth && at.Y <= ActualHeight) Set(!_on, true);
+            };
+            KeyDown += (s, e) =>
+            {
+                if (IsEnabled && (e.Key == Key.Space || e.Key == Key.Enter)) { e.Handled = true; Set(!_on, true); }
+            };
             Set(on, false);
         }
 
