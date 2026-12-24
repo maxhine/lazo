@@ -55,6 +55,16 @@ jobs:
       - name: Prueba de formatos de nube
         run: ./scripts/test-cloudformats.ps1
 
+      - name: Prueba de los ojos del Descanso Visual
+        run: ./scripts/test-eyes.ps1
+
+      - name: Guardar las imágenes de los ojos
+        uses: actions/upload-artifact@v4
+        with:
+          name: ojos-windows
+          path: bin/eyes-check
+          if-no-files-found: error
+
       - name: Guardar Lazo.exe
         uses: actions/upload-artifact@v4
         with:
@@ -108,6 +118,18 @@ jobs:
 
       - name: Interoperabilidad Windows ↔ Mac (red, chat, control remoto)
         run: zsh scripts/test-interop.sh
+
+      - name: Ojos del Descanso Visual (mismos trazos en Windows y Mac)
+        run: |
+          zsh scripts/test-eyes.sh
+          "$HOME/Library/Caches/lazo-build/arm64-apple-macosx/release/Lazo" --preview-eyes "$PWD/dist/ojos"
+
+      - name: Guardar las imágenes de los ojos
+        uses: actions/upload-artifact@v4
+        with:
+          name: ojos-mac
+          path: dist/ojos
+          if-no-files-found: error
 
       - name: Crear el instalador de Mac (.dmg, firma ad hoc)
         run: zsh scripts/build-mac.sh

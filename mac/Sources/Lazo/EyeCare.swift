@@ -1,4 +1,5 @@
 import AppKit
+import LazoCore
 import SwiftUI
 
 /// Descanso Visual: regla 20-20-20 (cada 20 min, 20 s mirando lejos) y pausa activa (cada 55 min, 5 min).
@@ -19,6 +20,9 @@ final class EyeCare: ObservableObject {
     @Published var sound = true { didSet { save() } }
     @Published var style: Style = .notice { didSet { save() } }
     @Published var clock: Clock = .digital { didSet { save() } }
+    /// Ojos que salen en el descanso cuando `style` es `.eyes`.
+    @Published var eyes: EyeDesign = .classic { didSet { save() } }
+    private var loading = false
     private var microDue = Date()
     private var activeDue = Date()
     private var day = Calendar.current.startOfDay(for: Date())
@@ -74,9 +78,13 @@ final class EyeCare: ObservableObject {
     }
 
     private func load() {
+        // Cada propiedad guarda al cambiar: sin esta marca, leer la primera pisaba las demás con sus valores de fábrica.
+        loading = true
+        defer { loading = false }
         paused = d.bool(forKey: "eye.paused")
         sound = d.object(forKey: "eye.sound") as? Bool ?? true
         style = Style(rawValue: d.string(forKey: "eye.style") ?? "") ?? .notice
+        eyes = EyeDesign(key: d.string(forKey: "eye.design") ?? "")
         clock = Clock(rawValue: d.string(forKey: "eye.clock") ?? "") ?? .digital
         let savedDay = d.object(forKey: "eye.day") as? Date ?? .distantPast
         workToday = Calendar.current.isDate(savedDay, inSameDayAs: Date()) ? d.integer(forKey: "eye.work") : 0
@@ -87,10 +95,12 @@ final class EyeCare: ObservableObject {
     }
 
     private func save() {
+        guard !loading else { return }
         d.set(paused, forKey: "eye.paused")
         d.set(sound, forKey: "eye.sound")
         d.set(style.rawValue, forKey: "eye.style")
         d.set(clock.rawValue, forKey: "eye.clock")
+        d.set(eyes.key, forKey: "eye.design")
         d.set(Date(), forKey: "eye.day")
         d.set(workToday, forKey: "eye.work")
         d.set(max(0, Int(microDue.timeIntervalSinceNow)), forKey: "eye.micro")
@@ -131,6 +141,7 @@ struct EyeCareView: View {
             }
             SectionLabel(text: "Aviso de 20 segundos")
             Segmented(options: [(EyeCare.Style.notice, "Notificación"), (.eyes, "Ojos en pantalla")], selection: $care.style)
+            if care.style == .eyes { EyePicker(selection: $care.eyes) }
             SectionLabel(text: "Reloj")
             Segmented(options: [(EyeCare.Clock.digital, "Digital"), (.analog, "Análogo")], selection: $care.clock)
             Toggle("Sonido", isOn: $care.sound).toggleStyle(.switch).font(.lazo(12.5))
@@ -249,7 +260,7 @@ enum EyesWindow {
             NSAnimationContext.runAnimationGroup({ $0.duration = 0.3; window.animator().alphaValue = 0 }) { window.orderOut(nil) }
             done()
         }
-        window.contentView = NSHostingView(rootView: EyesView(model: model, close: close))
+        window.contentView = NSHostingView(rootView: EyesView(model: model, design: EyeCare.shared.eyes, close: close))
         window.alphaValue = 0
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -261,21 +272,30 @@ enum EyesWindow {
 
 private struct EyesView: View {
     @ObservedObject var model: Countdown
+    let design: EyeDesign
     let close: () -> Void
+    @State private var started = Date()
     @ObservedObject var prefs = Prefs.shared
 
     var body: some View {
         ZStack {
             prefs.palette.shell2.opacity(0.94).ignoresSafeArea()
             VStack(spacing: 28) {
-                TimelineView(.animation) { context in
-                    let look = sin(context.date.timeIntervalSinceReferenceDate * 0.7) * 0.35
-                    HStack(spacing: 40) { eye(look); eye(look) }
+                if design == .classic {
+                    TimelineView(.animation) { context in
+                        let look = sin(context.date.timeIntervalSinceReferenceDate * 0.7) * 0.35
+                        HStack(spacing: 40) { eye(look); eye(look) }
+                    }
+                } else {
+                    TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+                        EyeSketch(design: design, time: context.date.timeIntervalSince(started), scene: true)
+                    }
                 }
                 Text("Mira a lo lejos").font(.lazo(28, .semibold)).foregroundStyle(prefs.palette.ink)
                 Text(EyeCare.format(model.remaining)).font(.system(size: 22, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(prefs.palette.muted)
                 PillButton(title: "Terminar", action: close)
             }
+            .padding(.bottom, design == .classic ? 0 : 48)
         }
         .onExitCommand(perform: close)
     }
