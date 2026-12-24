@@ -44,6 +44,8 @@ namespace Lazo
             public bool PointerShown;
             /// <summary>Pidió vídeo H.264 con 'C' (versión 4 o superior).</summary>
             public volatile bool Video;
+            /// <summary>Ya recibió el tamaño de la imagen. Antes no se le manda ningún fotograma: no sabría dónde pintarlo.</summary>
+            public volatile bool Started;
             /// <summary>Ya recibió un fotograma clave; hasta entonces no se le envían los demás.</summary>
             public volatile bool VideoStarted;
             public readonly HashSet<byte> Asked = new HashSet<byte>();
@@ -85,6 +87,8 @@ namespace Lazo
         public event Action Changed;
         public event Action<string> Notice;
         public event Action Ended;
+        /// <summary>Una invitación no terminó en alguien mirando: a quién se envió y por qué.</summary>
+        public event Action<Guid, string> InviteFailed;
         /// <summary>Alguien que mira pide un permiso: id del visor, nombre y <see cref="SharePermission"/>.</summary>
         public event Action<int, string, byte> PermissionRequested;
         /// <summary>Alguien dejó de mirar; sus avisos de permiso pendientes ya no sirven.</summary>
@@ -150,7 +154,13 @@ namespace Lazo
                     Interlocked.Exchange(ref _key, 1);
                     Say(peer.Name + " está viendo tu pantalla");
                 }
-                catch (Exception ex) { DiagLog.Error("transmisión: no se pudo conectar con quien va a mirar", ex); Say(ex.Message); }
+                catch (Exception ex)
+                {
+                    DiagLog.Error("transmisión: no se pudo conectar con quien va a mirar", ex);
+                    Say(ex.Message);
+                    Action<Guid, string> failed = InviteFailed;
+                    if (failed != null) failed(peer.Id, ex.Message);
+                }
                 finally
                 {
                     Interlocked.Decrement(ref _pending);
@@ -176,6 +186,7 @@ namespace Lazo
                     Remote = true, OnLeft = left, Granted = RemoteGranted
                 };
                 _viewers.Add(viewer);
+                _patienceMs = 1500;
             }
             _injector.Configure(true);
             new Thread(() => ReadBack(viewer)) { IsBackground = true, Name = "Lazo screen back-channel" }.Start();
@@ -479,6 +490,8 @@ namespace Lazo
             else Answer(viewer.Id, kind, false);
         }
 
+        /// <summary>Cuánto se sigue compartiendo sin que nadie haya entrado: los demás lo ven en «Compartiendo ahora» y pueden unirse.</summary>
+        private volatile int _patienceMs = 300000;
         private volatile bool _idle;
         private bool _loggedFrame;
         private int _failedCaptures;
@@ -521,7 +534,8 @@ namespace Lazo
                 Stopwatch clock = Stopwatch.StartNew();
                 long lastSend = 0, lastChange = 0, statStart = 0, bytes = 0, work = 0;
                 int frames = 0, captures = 0, lastX = int.MinValue, lastY = int.MinValue;
-                bool hadViewer = false;
+                bool hadViewer = false, told = false;
+                long aloneSince = -1, lastForce = 0;
                 MemoryStream packet = new MemoryStream(1 << 20);
                 BinaryWriter writer = new BinaryWriter(packet);
                 MemoryStream videoPacket = new MemoryStream(1 << 18);
@@ -543,10 +557,18 @@ namespace Lazo
                     if (targets.Length == 0)
                     {
                         if (got && posted >= 0) free[posted & 1].Release();
-                        if (Pending == 0 && (hadViewer || start > 1500))
+                        if (Pending == 0 && (hadViewer || start > _patienceMs))
                         {
-                            Say(hadViewer ? "Nadie está viendo; se detuvo la transmisión." : "Nadie aceptó la invitación.");
+                            Say(hadViewer ? "Nadie está viendo; se detuvo la transmisión." : "Nadie entró a ver tu pantalla; se detuvo la transmisión.");
                             break;
+                        }
+                        // Unos segundos después, para no tapar el aviso de por qué no entró la persona invitada.
+                        if (Pending > 0) aloneSince = -1;
+                        else if (aloneSince < 0) aloneSince = start;
+                        else if (!told && start - aloneSince > 5000)
+                        {
+                            told = true;
+                            Say("Nadie está viendo todavía. Sigues compartiendo: los demás pueden unirse.");
                         }
                         continue;
                     }
@@ -570,8 +592,12 @@ namespace Lazo
                         // Quien pidió vídeo antes de que se comprobara el equipo empieza ahora con un fotograma clave.
                         if (videoOn && targets.Any(v => v.Video)) Interlocked.Exchange(ref _key, 1);
                     }
-                    Viewer[] videoTargets = videoOn ? targets.Where(v => v.Video).ToArray() : new Viewer[0];
-                    Viewer[] tileTargets = videoOn ? targets.Where(v => !v.Video).ToArray() : targets;
+                    // Video se lee una sola vez por visor: puede cambiar en cualquier momento desde el hilo de control.
+                    ILookup<bool, Viewer> byVideo = targets.ToLookup(v => videoOn && v.Video);
+                    Viewer[] videoTargets = byVideo[true].ToArray();
+                    Viewer[] tileTargets = byVideo[false].ToArray();
+                    // Quien acaba de entrar necesita el tamaño y la imagen completa antes que nada, aunque la pantalla esté quieta.
+                    bool joining = targets.Any(v => !v.Started) || videoTargets.Any(v => !v.VideoStarted);
 
                     if (!fresh)
                     {
@@ -580,13 +606,20 @@ namespace Lazo
                         if (moved)
                         {
                             byte[] pointer = CursorPacket(cursorX, cursorY);
-                            Send(targets, pointer, pointer.Length);
+                            Viewer[] started = targets.Where(v => v.Started).ToArray();
+                            if (started.Length > 0) Send(started, pointer, pointer.Length);
                             lastSend = clock.ElapsedMilliseconds;
                             lastX = cursorX;
                             lastY = cursorY;
                         }
                         else if (start - lastSend > 1000) { Send(targets, new[] { (byte)'K' }, 1); lastSend = start; }
-                        if (refine > 0 && !refreshing && videoTargets.Length > 0 && start - lastChange > 120)
+                        if (joining && start - lastForce > 100)
+                        {
+                            lastForce = start;
+                            refreshing = true;
+                            Interlocked.Exchange(ref _forceFrame, 1);
+                        }
+                        else if (refine > 0 && !refreshing && videoTargets.Length > 0 && start - lastChange > 120)
                         {
                             refine--;
                             refreshing = true;
@@ -596,7 +629,7 @@ namespace Lazo
                     else
                     {
                         int width = capture.Width, height = capture.Height;
-                        bool key = Interlocked.Exchange(ref _key, 0) == 1 || width != lastWidth || height != lastHeight;
+                        bool key = Interlocked.Exchange(ref _key, 0) == 1 || targets.Any(v => !v.Started) || width != lastWidth || height != lastHeight;
                         bool refresh = refreshing;
                         refreshing = false;
                         lastWidth = width;
@@ -608,7 +641,7 @@ namespace Lazo
                         {
                             if (tileTargets.Length > 0) tiles = encoder.Encode(capture, key);
                             // Desktop Duplication solo entrega imagen cuando algo cambió; con GDI hay que compararla.
-                            changed = key || refresh || capture.Duplicated || (tiles != null ? tiles.Count > 0 : videoTargets.Length > 0 && detector.Changed(capture.Bits, capture.Stride, width, height));
+                            changed = key || refresh || videoTargets.Any(v => !v.VideoStarted) || capture.Duplicated || (tiles != null ? tiles.Count > 0 : videoTargets.Length > 0 && detector.Changed(capture.Bits, capture.Stride, width, height));
                             // Con GDI siempre hay imagen: la pasada para afinar el vídeo quieto se hace aquí.
                             if (!changed && refine > 0 && videoTargets.Length > 0 && start - lastChange > 120) { refine--; changed = refresh = true; }
                             if (videoTargets.Length > 0 && changed)
@@ -691,6 +724,7 @@ namespace Lazo
                                 }
                             writer.Flush();
                             Send(tileTargets, packet.GetBuffer(), (int)packet.Length);
+                            if (key) foreach (Viewer v in tileTargets) v.Started = true;
                             bytes += packet.Length;
                             sent = true;
                         }
@@ -708,6 +742,7 @@ namespace Lazo
                                 else if (fromKey != null) { data = fromKey; v.VideoStarted = true; }
                                 else data = bare ?? (bare = VideoPacket(videoPacket, videoWriter, key, width, height, cursorX, cursorY, null, 0));
                                 WriteTo(v, data, data.Length);
+                                if (key) v.Started = true;
                             }
                             bytes += all.Length;
                             sent = true;
@@ -813,10 +848,14 @@ namespace Lazo
             Native.EnterPerMonitorDpi();
             Stopwatch clock = Stopwatch.StartNew();
             int i = 0;
+            long lastSize = 0;
             while (_running)
             {
                 long start = clock.ElapsedMilliseconds;
                 if (!free[i].Wait(200)) continue;
+                // El monitor puede cambiar de resolución o de lugar mientras se comparte. Se mira aquí, entre dos capturas,
+                // para que el tamaño no cambie a mitad de una.
+                if (!Source.IsWindow && start - lastSize > 1000) { lastSize = start; ScreenSources.Refresh(Source); }
                 bool ok, fresh = false, duplicated = false;
                 try
                 {
@@ -898,6 +937,8 @@ namespace Lazo
     {
         private readonly ScreenViewerView _window;
         private volatile bool _closed;
+        /// <summary>Unidades de vídeo seguidas sin imagen antes de dar el decodificador por roto (lo normal son unas pocas de retraso).</summary>
+        private const int MaxSilentUnits = 45;
 
         public ScreenViewer(ScreenViewerView view)
         {
@@ -933,7 +974,7 @@ namespace Lazo
             H264Decoder decoder = null;
             byte[] videoFrame = null;
             bool videoAsked = false, waitingKey = true;
-            int videoFailures = 0;
+            int videoFailures = 0, silent = 0;
             try
             {
                 BinaryReader reader = new BinaryReader(new BufferedStream(network, 1 << 18));
@@ -1007,6 +1048,9 @@ namespace Lazo
                                 if (videoFrame == null || videoFrame.Length != width * height * 4) videoFrame = new byte[width * height * 4];
                                 shown = decoder.Decode(unit, videoFrame, width, height);
                                 waitingKey = false;
+                                // Hay decodificadores que aceptan todo y no devuelven ninguna imagen: eso también es un fallo.
+                                silent = shown ? 0 : silent + 1;
+                                if (silent >= MaxSilentUnits) { silent = 0; throw new InvalidDataException("El decodificador no devuelve imágenes."); }
                             }
                             catch (Exception ex)
                             {
@@ -1337,6 +1381,8 @@ namespace Lazo
 
         public void Resize(int width, int height)
         {
+            // El mismo tamaño llega otra vez cuando alguien más entra a mirar: se conserva la imagen para que no parpadee en negro.
+            if (_bitmap != null && _bitmap.PixelWidth == width && _bitmap.PixelHeight == height) return;
             _bitmap = new WriteableBitmap(width, height, 96, 96, PixelFormats.Bgr32, null);
             _image.Source = _bitmap;
             _surface.Width = width;
@@ -1976,7 +2022,8 @@ namespace Lazo
             ResizeMode = ResizeMode.NoResize;
             Topmost = true;
             ShowActivated = false;
-            ShowInTaskbar = false;
+            // En la barra de tareas: si una aplicación a pantalla completa tapa el aviso, igual se ve que hay una invitación.
+            ShowInTaskbar = true;
             FontFamily = Theme.Font;
 
             StackPanel body = new StackPanel();

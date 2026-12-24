@@ -44,6 +44,15 @@ final class ShareSource: Identifiable {
     let window: SCWindow?
     let frame: CGRect
 
+    /// Fuente sin pantalla real, para `--share-test`: las imágenes se entregan a mano.
+    init(testLabel: String) {
+        display = nil
+        window = nil
+        frame = .zero
+        label = testLabel
+        detail = "Prueba"
+    }
+
     init(display: SCDisplay, index: Int) {
         self.display = display
         window = nil
@@ -143,7 +152,27 @@ final class TileEncoder {
                 }
             }
         }
-        let quality = key ? Self.normal : dirty * 3 > cols * rows ? Self.motion : Self.normal
+        return emit(state, quality: key ? Self.normal : dirty * 3 > cols * rows ? Self.motion : Self.normal)
+    }
+
+    /// Vuelve a codificar la última imagen sin que haya llegado otra: ScreenCaptureKit no entrega nada mientras la pantalla está
+    /// quieta. Con `key` sale entera (para quien acaba de entrar); si no, solo los bloques que faltaba afinar.
+    func repeatLast(key: Bool) -> [Tile] {
+        guard previous != nil else { return [] }
+        if key { return emit([UInt8](repeating: 1, count: cols * rows), quality: Self.normal) }
+        var state = [UInt8](repeating: 0, count: cols * rows)
+        var pending = false
+        for i in 0..<refine.count where refine[i] > 0 {
+            refine[i] -= 1
+            if refine[i] == 0 { state[i] = 2; pending = true }
+        }
+        return pending ? emit(state, quality: Self.sharp) : []
+    }
+
+    /// Codifica desde la copia guardada los bloques marcados (1 = cambió, 2 = afinar).
+    private func emit(_ state: [UInt8], quality: Double) -> [Tile] {
+        guard let previous else { return [] }
+        let w = width, h = height
         for i in 0..<state.count where state[i] == 1 { refine[i] = quality < Self.sharp ? 8 : 0 }
         // Bloques contiguos en una fila con el mismo estado se codifican juntos.
         var runs: [(x: Int, y: Int, w: Int, h: Int, q: Double)] = []
@@ -197,6 +226,8 @@ final class ScreenShareSession: NSObject, SCStreamOutput, SCStreamDelegate {
         var version: UInt8 = 0
         var pointerShown = false
         var asked = Set<UInt8>()
+        /// Ya recibió el tamaño y la imagen completa. Solo lo toca el hilo que envía; hasta entonces no se le manda nada suelto.
+        var started = false
         init(id: Int, name: String, connection: SecureConnection) { self.id = id; self.name = name; self.connection = connection }
     }
 
@@ -209,9 +240,10 @@ final class ScreenShareSession: NSObject, SCStreamOutput, SCStreamDelegate {
     private let lock = NSLock()
     private var viewers: [Viewer] = []
     private var running = true
-    private var key = true
     private var pending = 0
     private var nextViewer = 0
+    /// Cuánto se sigue compartiendo sin que nadie haya entrado: los demás lo ven en «Compartiendo ahora» y pueden unirse.
+    private var patience: TimeInterval = 300
     private var stream: SCStream?
     private let frameLock = NSLock()
     private var latest: CVPixelBuffer?
@@ -260,7 +292,7 @@ final class ScreenShareSession: NSObject, SCStreamOutput, SCStreamDelegate {
         viewer.granted = SharePermission.draw | SharePermission.control | SharePermission.fullControl
         viewers.append(viewer)
         remoteViewer = name
-        key = true
+        patience = 1.5
         lock.unlock()
         injector.configure(full: true)
         Thread.detachNewThread { self.readBack(viewer) }
@@ -281,7 +313,6 @@ final class ScreenShareSession: NSObject, SCStreamOutput, SCStreamDelegate {
                 nextViewer += 1
                 let viewer = Viewer(id: nextViewer, name: peer.name, connection: connection)
                 viewers.append(viewer)
-                key = true
                 lock.unlock()
                 Thread.detachNewThread { self.readBack(viewer) }
                 say("\(peer.name) está viendo tu pantalla")
@@ -303,11 +334,18 @@ final class ScreenShareSession: NSObject, SCStreamOutput, SCStreamDelegate {
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         config.showsCursor = false
-        config.queueDepth = 4
+        config.queueDepth = 5
+        lastConfigured = outputSize
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: DispatchQueue(label: "Lazo capture", qos: .userInteractive))
         try await stream.startCapture()
         self.stream = stream
+        startWorker()
+    }
+
+    private func startWorker() {
+        // Los demás ven en su Lazo que comparto y pueden pedir unirse. El control remoto con contraseña no se anuncia.
+        if remoteViewer == nil { engine.setSharing(source.label) }
         let worker = Thread { self.loop() }
         worker.name = "Lazo screen share"
         worker.qualityOfService = .userInteractive
@@ -330,6 +368,13 @@ final class ScreenShareSession: NSObject, SCStreamOutput, SCStreamDelegate {
         guard type == .screen, let buffer = sampleBuffer.imageBuffer,
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let raw = attachments.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete else { return }
+        deliver(buffer)
+    }
+
+    /// Para `--share-test`: transmite solo las imágenes que se entregan con `deliver`, sin capturar la pantalla.
+    func startForTest() { startWorker() }
+
+    func deliver(_ buffer: CVPixelBuffer) {
         frameLock.lock()
         latest = buffer
         frameLock.unlock()
@@ -345,57 +390,70 @@ final class ScreenShareSession: NSObject, SCStreamOutput, SCStreamDelegate {
         let encoder = TileEncoder()
         let started = Date()
         var lastSend = Date(), statStart = Date(), lastResizeCheck = Date()
-        var frames = 0, hadViewer = false, lastCursor = (x: Int32.min, y: Int32.min)
+        var lastWindowCheck = Date(), aloneSince: Date?, held: CVPixelBuffer?
+        var frames = 0, hadViewer = false, told = false, lastCursor = (x: Int32.min, y: Int32.min)
         while running {
-            let got = frameReady.wait(timeout: .now() + 0.1) == .success
+            // Con la pantalla quieta no llegan imágenes: se despierta igual para mover el cursor, afinar y atender a quien entra.
+            _ = frameReady.wait(timeout: .now() + (encoder.width > 0 ? 0.033 : 0.1))
+            guard running else { break }
+            frameLock.lock()
+            let arrived = latest
+            latest = nil
+            frameLock.unlock()
+            if let window = source.window, Date().timeIntervalSince(lastWindowCheck) > 0.5 {
+                lastWindowCheck = Date()
+                if ScreenSources.info(window.windowID) == nil { say("La ventana compartida se cerró."); break }
+            }
             lock.lock()
             let targets = viewers
             let waiting = pending
+            let limit = patience
             lock.unlock()
             if targets.isEmpty {
-                if waiting == 0 && (hadViewer || Date().timeIntervalSince(started) > 1.5) {
-                    say(hadViewer ? "Nadie está viendo; se detuvo la transmisión." : "Nadie aceptó la invitación.")
+                // La imagen se guarda aunque nadie mire: si la pantalla no vuelve a cambiar, es la que verá quien entre.
+                if let arrived { held = arrived }
+                let elapsed = Date().timeIntervalSince(started)
+                if waiting == 0 && (hadViewer || elapsed > limit) {
+                    say(hadViewer ? "Nadie está viendo; se detuvo la transmisión." : "Nadie entró a ver tu pantalla; se detuvo la transmisión.")
                     break
+                }
+                // Unos segundos después, para no tapar el aviso de por qué no entró la persona invitada.
+                aloneSince = waiting > 0 ? nil : aloneSince ?? Date()
+                if let since = aloneSince, !told, Date().timeIntervalSince(since) > 5 {
+                    told = true
+                    say("Nadie está viendo todavía. Sigues compartiendo: los demás pueden unirse.")
                 }
                 continue
             }
             hadViewer = true
-            if source.window != nil, ScreenSources.info(source.window!.windowID) == nil { say("La ventana compartida se cerró."); break }
+            let buffer = arrived ?? held
+            held = nil
             if Date().timeIntervalSince(lastResizeCheck) > 1, let stream { lastResizeCheck = Date(); resizeIfNeeded(stream) }
-            frameLock.lock()
-            let buffer = got ? latest : nil
-            latest = nil
-            frameLock.unlock()
+            let oldWidth = encoder.width, oldHeight = encoder.height
+            // Mientras alguien no tenga la imagen completa, el fotograma sale entero y precedido de su tamaño.
+            let joining = targets.contains { !$0.started }
+            let tiles = buffer.map { encoder.encode($0, key: joining) } ?? encoder.repeatLast(key: joining)
+            let whole = encoder.width > 0 && (joining || encoder.width != oldWidth || encoder.height != oldHeight)
             let cursor = cursorPosition(width: encoder.width, height: encoder.height)
-            guard let buffer else {
-                if Date().timeIntervalSince(lastSend) > 1 { send(targets, Data([UInt8(ascii: "K")])); lastSend = Date() }
-                continue
+            if whole || !tiles.isEmpty || encoder.width > 0 && (cursor.x != lastCursor.x || cursor.y != lastCursor.y) {
+                var out = BinaryOut()
+                if whole {
+                    out.u8(UInt8(ascii: "S")); out.i32(Int32(encoder.width)); out.i32(Int32(encoder.height))
+                }
+                out.u8(UInt8(ascii: "F")); out.i32(cursor.x); out.i32(cursor.y); out.i32(Int32(tiles.count))
+                for tile in tiles {
+                    out.u16(UInt16(tile.x)); out.u16(UInt16(tile.y)); out.u16(UInt16(tile.w)); out.u16(UInt16(tile.h))
+                    out.i32(Int32(tile.jpeg.count)); out.bytes(tile.jpeg)
+                }
+                send(targets, out.data)
+                if whole && !tiles.isEmpty { for viewer in targets { viewer.started = true } }
+                lastSend = Date()
+                lastCursor = cursor
+                if !tiles.isEmpty { frames += 1 }
+            } else if Date().timeIntervalSince(lastSend) > 1 {
+                send(targets, Data([UInt8(ascii: "K")]))
+                lastSend = Date()
             }
-            lock.lock()
-            let isKey = key
-            key = false
-            lock.unlock()
-            let sizeChanged = CVPixelBufferGetWidth(buffer) != encoder.width || CVPixelBufferGetHeight(buffer) != encoder.height
-            let tiles = encoder.encode(buffer, key: isKey)
-            let moved = cursor.x != lastCursor.x || cursor.y != lastCursor.y
-            if tiles.isEmpty && !moved && !isKey && !sizeChanged {
-                if Date().timeIntervalSince(lastSend) > 1 { send(targets, Data([UInt8(ascii: "K")])); lastSend = Date() }
-                continue
-            }
-            var out = BinaryOut()
-            if isKey || sizeChanged {
-                out.u8(UInt8(ascii: "S")); out.i32(Int32(encoder.width)); out.i32(Int32(encoder.height))
-            }
-            let point = cursorPosition(width: encoder.width, height: encoder.height)
-            out.u8(UInt8(ascii: "F")); out.i32(point.x); out.i32(point.y); out.i32(Int32(tiles.count))
-            for tile in tiles {
-                out.u16(UInt16(tile.x)); out.u16(UInt16(tile.y)); out.u16(UInt16(tile.w)); out.u16(UInt16(tile.h))
-                out.i32(Int32(tile.jpeg.count)); out.bytes(tile.jpeg)
-            }
-            send(targets, out.data)
-            lastSend = Date()
-            lastCursor = point
-            if !tiles.isEmpty { frames += 1 }
             if Date().timeIntervalSince(statStart) >= 1 {
                 fps = Double(frames) / Date().timeIntervalSince(statStart)
                 frames = 0
@@ -414,13 +472,13 @@ final class ScreenShareSession: NSObject, SCStreamOutput, SCStreamDelegate {
         config.pixelFormat = kCVPixelFormatType_32BGRA
         config.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         config.showsCursor = false
-        config.queueDepth = 4
+        config.queueDepth = 5
         if abs(Double(size.width) - Double(lastConfigured.width)) > 2 || abs(Double(size.height) - Double(lastConfigured.height)) > 2 {
             lastConfigured = size
             stream.updateConfiguration(config) { _ in }
         }
     }
-    private lazy var lastConfigured = outputSize
+    private var lastConfigured = CGSize.zero
 
     /// Cursor en píxeles del fotograma, o -1 si está fuera de lo compartido.
     private func cursorPosition(width: Int, height: Int) -> (x: Int32, y: Int32) {
@@ -456,6 +514,7 @@ final class ScreenShareSession: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func finish() {
         running = false
+        engine.setSharing(nil)
         injector.releaseAll()
         if let stream { stream.stopCapture { _ in } }
         lock.lock()

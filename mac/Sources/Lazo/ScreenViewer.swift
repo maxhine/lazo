@@ -7,6 +7,7 @@ import SwiftUI
 @MainActor
 enum ScreenViewerController {
     static func offer(_ invite: ScreenInvite, answer: @escaping (ScreenSink?) -> Void) {
+        AppModel.shared.invited(by: invite.peerId)
         var panel: FloatingPanel!
         var done = false
         func respond(_ accept: Bool) {
@@ -652,6 +653,8 @@ final class FrameView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func resize(_ w: Int, _ h: Int) {
+        // El mismo tamaño llega otra vez cuando alguien más entra a mirar: se conserva la imagen para que no parpadee en negro.
+        if context != nil, Int(size.width) == w, Int(size.height) == h { return }
         size = CGSize(width: w, height: h)
         context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
                             bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.noneSkipFirst.rawValue)

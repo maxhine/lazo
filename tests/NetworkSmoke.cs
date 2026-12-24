@@ -159,6 +159,16 @@ internal static class NetworkSmoke
                 announce("");
                 await Expect(over.Task, 3000, "al dejar de compartir sale de la lista");
             }
+            // El anuncio lo hace de verdad el motor: otro oyente en su puerto UDP recibe que empieza y que termina.
+            using (UdpClient listener = new UdpClient(AddressFamily.InterNetwork))
+            {
+                listener.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                listener.Client.Bind(new IPEndPoint(local, receiverUdp));
+                receiver.SetSharing("Pantalla 1");
+                Check(await Heard(listener, "LAZO3P|" + receiver.SelfId.ToString("D") + "|Pantalla 1", 6000), "al compartir, el motor lo anuncia a los demás");
+                receiver.SetSharing(null);
+                Check(await Heard(listener, "LAZO3P|" + receiver.SelfId.ToString("D") + "|", 6000), "al terminar, el motor anuncia que ya no comparte");
+            }
             Guid joinFrom = Guid.Empty;
             string joinName = null;
             bool sharingNow = true;
@@ -215,6 +225,18 @@ internal static class NetworkSmoke
     {
         if (await Task.WhenAny(task, Task.Delay(milliseconds)) != task) throw new Exception("Tiempo agotado: " + what);
         Console.WriteLine("OK    " + what);
+    }
+
+    private static async Task<bool> Heard(UdpClient listener, string text, int milliseconds)
+    {
+        DateTime limit = DateTime.UtcNow.AddMilliseconds(milliseconds);
+        while (DateTime.UtcNow < limit)
+        {
+            if (listener.Available == 0) { await Task.Delay(30); continue; }
+            IPEndPoint from = null;
+            if (Encoding.UTF8.GetString(listener.Receive(ref from)) == text) return true;
+        }
+        return false;
     }
 
     internal static IPAddress LocalAddress()

@@ -35,6 +35,9 @@ enum LazoMain {
             print("GROUP " + Data(ChatGroups.pack(mine, selfId: "55555555-5555-5555-5555-555555555555", selfName: "Jhon").utf8).base64EncodedString())
             exit(wireOk && groupOk ? 0 : 1)
         }
+        if let index = args.firstIndex(of: "--share-test"), index + 1 < args.count {
+            exit(ShareTest.run(URL(fileURLWithPath: args[index + 1])) ? 0 : 1)
+        }
         if args.contains("--whoami") {
             let engine = NetworkEngine()
             print("\(engine.selfId) \(engine.identity.fingerprint)")

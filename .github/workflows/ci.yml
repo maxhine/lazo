@@ -1,7 +1,7 @@
 name: CI
 
 # Compila Lazo Classic para Windows (csc de .NET Framework 4.8, C# 5) y para Mac (Swift) y corre las pruebas
-# que no abren ventanas. Las pruebas de interfaz (UI, Stage, Screen, Control, ChatPanel, Visual), la de Everything
+# que no dependen de una persona ni de la sesión de escritorio. Las pruebas de interfaz (UI, Stage, Screen, Control, ChatPanel, Visual), la de Everything
 # (requiere Everything instalado) y la del instalador se siguen corriendo a mano en un equipo real.
 
 on:
@@ -36,6 +36,17 @@ jobs:
 
       - name: Prueba de red (LAZO3, emparejamiento, envío)
         run: ./scripts/test-network.ps1
+
+      - name: Prueba de entrar a mirar una pantalla compartida (con ventanas)
+        run: ./scripts/test-share-join.ps1
+
+      - name: Guardar la imagen del inicio con alguien compartiendo
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compartir-windows
+          path: bin/share-join-check/*.png
+          if-no-files-found: warn
 
       - name: Prueba de control remoto (contraseña, bloqueo, paquete Z)
         run: ./scripts/test-remote.ps1

@@ -325,7 +325,7 @@ public final class NetworkEngine {
             udp.send(payload, to: target, port: discoveryPort)
             udp.send(photoPayload, to: target, port: discoveryPort)
         }
-        if let label = sharingLabel { announceSharing(label) }
+        if let label = sharing { announceSharing(label) }
         // Además, directo a cada equipo ya conocido: algunos routers y puntos de acceso Wi-Fi no reenvían los anuncios por difusión
         // desde el Wi-Fi hacia los equipos con cable, y así el otro equipo nunca vería a este Mac.
         peerLock.lock()
@@ -334,7 +334,6 @@ public final class NetworkEngine {
         for address in Set(known) {
             udp.send(payload, to: address, port: discoveryPort)
             udp.send(photoPayload, to: address, port: discoveryPort)
-            if let label = sharingLabel { udp.send(Data("LAZO3P|\(selfId)|\(label)".utf8), to: address, port: discoveryPort) }
         }
         peerLock.lock()
         let before = peers.count
@@ -352,6 +351,9 @@ public final class NetworkEngine {
     private var sharingLabel: String?
     private let sharingLock = NSLock()
 
+    /// Lo que se anuncia ahora como compartido, o nil.
+    public var sharing: String? { sharingLock.lock(); defer { sharingLock.unlock() }; return sharingLabel }
+
     /// Anuncia a la red qué se está compartiendo (nil: ya no). Los demás lo ven en su panel y pueden pedir unirse.
     public func setSharing(_ label: String?) {
         var value = label.map { Labels.clean($0, max: 120) }
@@ -364,6 +366,11 @@ public final class NetworkEngine {
         guard let udp else { return }
         let packet = Data("LAZO3P|\(selfId)|\(label)".utf8)
         for interface in IPv4.interfaces() { udp.send(packet, to: IPv4.text(interface.broadcast), port: discoveryPort) }
+        // También directo a cada equipo conocido, por la misma razón que en `announce`: que empiece y que termine llegan a todos.
+        peerLock.lock()
+        let known = Set(peers.values.map(\.address))
+        peerLock.unlock()
+        for address in known { udp.send(packet, to: address, port: discoveryPort) }
     }
 
     public func snapshot() -> [Peer] {
@@ -494,7 +501,12 @@ public final class NetworkEngine {
     func open(_ peer: Peer, connectTimeout: TimeInterval = 7) throws -> SecureConnection {
         guard IPv4.isLocalSubnet(peer.address) else { throw LazoError.refused("El compañero ya no está en la misma subred.") }
         let known = pairings.get(peer.id)
-        let socket = try TCPSocket.connect(host: peer.address, port: peer.port, timeout: connectTimeout)
+        let socket: TCPSocket
+        do { socket = try TCPSocket.connect(host: peer.address, port: peer.port, timeout: connectTimeout) } catch LazoError.timeout {
+            throw LazoError.timeout("\(peer.name) no respondió. Puede tener Lazo cerrado, o su firewall o la red Wi-Fi bloquean la conexión.")
+        } catch LazoError.refused {
+            throw LazoError.refused("No se pudo conectar con \(peer.name). Comprueba que tenga Lazo abierto.")
+        }
         do {
             socket.setReadTimeout(SecureSession.handshakeTimeout)
             socket.setWriteTimeout(30)
@@ -616,7 +628,14 @@ public final class NetworkEngine {
             try out.text(Labels.clean(source, max: 400), max: 1600)
             try out.send(connection.stream)
             connection.socket.setReadTimeout(65)
-            guard try connection.stream.readByte() == 1 else { throw LazoError.refused("\(peer.name) no aceptó ver la pantalla.") }
+            let answer: UInt8
+            do { answer = try connection.stream.readByte() } catch LazoError.closed {
+                // Lazo 0.7.0 y 0.7.1 aparecen en la lista, pero cierran la conexión al recibir una invitación de pantalla.
+                throw LazoError.refused("La invitación no le llegó a \(peer.name): su Lazo se cerró o es una versión que no recibe pantallas. Pídele que actualice.")
+            } catch LazoError.timeout {
+                throw LazoError.timeout("\(peer.name) no respondió a la invitación.")
+            }
+            guard answer == 1 else { throw LazoError.refused("\(peer.name) no aceptó ver la pantalla.") }
             connection.socket.setReadTimeout(0)
             return connection
         } catch {

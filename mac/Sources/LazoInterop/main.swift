@@ -112,6 +112,25 @@ case "self":
     ok("control remoto: contraseña incorrecta rechazada 5 veces")
     if (try? a.connectRemote(peer, password: "claveSegura1")) != nil { fail("tras 5 fallos debía quedar bloqueado") }
     ok("control remoto: bloqueo tras 5 intentos fallidos (incluso con la contraseña correcta)")
+    // Compartiendo ahora: el motor anuncia de verdad que empieza y que termina (otro oyente en el mismo puerto UDP lo recibe).
+    let listener = try UDPBroadcaster(port: 48451)
+    let heardLock = NSLock()
+    var heard: [String] = []
+    listener.run { data, _ in heardLock.lock(); heard.append(String(decoding: data, as: UTF8.self)); heardLock.unlock() }
+    func waitFor(_ text: String) -> Bool {
+        for _ in 0..<60 {
+            heardLock.lock(); let found = heard.contains(text); heardLock.unlock()
+            if found { return true }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        return false
+    }
+    b.setSharing("Pantalla 1")
+    guard waitFor("LAZO3P|\(b.selfId)|Pantalla 1") else { fail("no se anunció que se comparte la pantalla") }
+    b.setSharing(nil)
+    guard waitFor("LAZO3P|\(b.selfId)|") else { fail("no se anunció que se dejó de compartir") }
+    ok("anuncio de pantalla compartida: empieza y termina")
+    listener.stop()
     b.stop()
 
 case "eyes":

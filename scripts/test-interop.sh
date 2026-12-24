@@ -30,6 +30,10 @@ VEC=$(dotnet "$WIN" vectors)
 OUT=$("$APP" --chat-vectors "$(echo "$VEC" | grep ^WIRE | cut -d' ' -f2)" "$(echo "$VEC" | grep ^GROUP | cut -d' ' -f2)") || { echo "$OUT"; exit 1; }
 echo "$OUT" | grep -E "^(OK|FALLO)"
 dotnet "$WIN" vectors "$(echo "$OUT" | grep ^WIRE | cut -d' ' -f2)" "$(echo "$OUT" | grep ^GROUP | cut -d' ' -f2)"
+# Compartir pantalla: anuncio «Compartiendo ahora» y entrada de varias personas con la pantalla quieta.
+mkdir -p $D/self $D/share
+"$MAC" self $D/self || exit 1
+"$APP" --share-test $D/share || exit 1
 # Control remoto con contraseña (docs/control-remoto.md): visor y anfitrión de cada plataforma contra la otra.
 export LAZO_REMOTE_PASSWORD="claveSegura-123"
 "$MAC" serve $D/mac2 $D/mac2-in 48571 48572 > $D/mac2.log 2>&1 & MP2=$!; sleep 2
