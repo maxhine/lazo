@@ -21,7 +21,7 @@ LAZO3A|<id>|<foto JPEG en base64, ≤ 12 000 bytes>
 LAZO3P|<id>|<qué comparte, ≤ 120>      (vacío: dejó de compartir)
 ```
 
-Cada 2,5 s por cada dirección de difusión privada. Se descarta todo lo que no venga de la subred IPv4 privada local. El anuncio no está firmado: solo sirve para listar equipos. La identidad se comprueba al conectar. Si la huella anunciada de un equipo conocido no coincide con la guardada, se muestra como **identidad cambiada** y no se le puede enviar nada.
+Cada 2,5 s por cada dirección de difusión privada y, además, directo a cada equipo ya conocido, porque algunos routers y puntos de acceso Wi‑Fi no reenvían la difusión. `LAZO3P` se envía también al empezar y al terminar de compartir; una sesión de control remoto con contraseña no se anuncia. Se descarta todo lo que no venga de la subred IPv4 privada local. El anuncio no está firmado: solo sirve para listar equipos. La identidad se comprueba al conectar. Si la huella anunciada de un equipo conocido no coincide con la guardada, se muestra como **identidad cambiada** y no se le puede enviar nada.
 
 ## Conexión (TCP 48352)
 

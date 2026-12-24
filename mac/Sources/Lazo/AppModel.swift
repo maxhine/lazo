@@ -30,7 +30,13 @@ final class AppModel: ObservableObject {
     func start() {
         engine.displayName = { Prefs.shared.displayName }
         engine.photo = { Prefs.shared.photo }
-        engine.peersChanged = { list in Task { @MainActor in AppModel.shared.peers = list; AppModel.shared.flushOutbox() } }
+        engine.peersChanged = { list in
+            Task { @MainActor in
+                AppModel.shared.peers = list
+                AppModel.shared.noticeSharing()
+                AppModel.shared.flushOutbox()
+            }
+        }
         engine.pairings.changed = { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -212,6 +218,29 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: Compartir pantalla: unirse y pedir
+
+    /// Quién comparte ahora y cuándo se avisó de cada persona, para no repetir el aviso.
+    private var liveNow = Set<String>()
+    private var liveNoticed: [String: Date] = [:]
+    private var invitedAt: [String: Date] = [:]
+
+    func invited(by id: String) { invitedAt[id] = Date() }
+
+    /// Avisa cuando alguien empieza a compartir. Espera un momento: si además llega su invitación, basta con ella.
+    private func noticeSharing() {
+        let live = Set(peers.filter { $0.sharing != nil }.map(\.id))
+        let started = live.subtracting(liveNow)
+        liveNow = live
+        for id in started where Date().timeIntervalSince(liveNoticed[id] ?? .distantPast) > 60 {
+            liveNoticed[id] = Date()
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                guard let peer = self.peer(id), peer.sharing != nil,
+                      Date().timeIntervalSince(self.invitedAt[id] ?? .distantPast) > 10 else { return }
+                self.say("\(peer.name) está compartiendo su pantalla. Abre Lazo para unirte.")
+            }
+        }
+    }
 
     /// Pide unirse a la pantalla que alguien está compartiendo; quien comparte decide.
     func requestJoin(_ peer: Peer) {

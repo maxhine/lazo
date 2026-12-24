@@ -210,6 +210,8 @@ namespace Lazo
                     SetStatus("Red no disponible: " + ex.Message);
                     RefreshDevices();
                 }
+                CheckNetworkProfile();
+                System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged += OnNetworkAddressChanged;
                 EyeCareService.Instance.Ticked += () => Dispatcher.BeginInvoke((Action)RefreshEyeCareCard);
                 EyeCareService.Instance.StateChanged += () => Dispatcher.BeginInvoke((Action)RefreshEyeCareCard);
                 EyeCareService.Instance.Start();
@@ -2377,6 +2379,26 @@ namespace Lazo
                 IsHitTestVisible = false
             };
             avatar.Children.Add(online);
+            if (peer.Sharing != null)
+            {
+                // Comparte su pantalla: se ve sin abrir el panel, y pulsar la marca pide unirse.
+                Border live = new Border
+                {
+                    Background = Theme.Danger,
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(7, 1, 7, 2),
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Bottom,
+                    Margin = new Thickness(0, 0, 0, 2),
+                    Cursor = Cursors.Hand,
+                    ToolTip = "Comparte " + peer.Sharing + " · pulsa para pedir verla",
+                    Child = Theme.Text("Ver pantalla", 9.5, Brushes.White, FontWeights.SemiBold)
+                };
+                online.Visibility = Visibility.Collapsed;
+                live.MouseLeftButtonDown += (s, e) => e.Handled = true;
+                live.MouseLeftButtonUp += (s, e) => { e.Handled = true; RequestJoin(peer); };
+                avatar.Children.Add(live);
+            }
             TextBlock name = Theme.Text(peer.Name, 12.5, Theme.Ink, FontWeights.SemiBold);
             name.TextAlignment = TextAlignment.Center;
             name.TextWrapping = TextWrapping.Wrap;
@@ -2493,6 +2515,15 @@ namespace Lazo
                 AllowDrop = true,
                 Child = PhotoContent(peer.Photo, peer.Name, 20)
             };
+            if (peer.Sharing != null)
+            {
+                dot.BorderBrush = Theme.Danger;
+                dot.BorderThickness = new Thickness(2);
+                dot.Cursor = Cursors.Hand;
+                dot.ToolTip = peer.Name + " comparte " + peer.Sharing + " · pulsa para pedir verla";
+                dot.MouseLeftButtonDown += (s, e) => e.Handled = true;
+                dot.MouseLeftButtonUp += (s, e) => { e.Handled = true; RequestJoin(peer); };
+            }
             dot.DragOver += (s, e) =>
             {
                 e.Effects = HasFiles(e.Data) ? DragDropEffects.Copy : DragDropEffects.None;
@@ -2734,7 +2765,8 @@ namespace Lazo
             if (_heroChip != null) _heroChip.Text = OnlineText(_peers.Count);
             if (_deviceEmpty == null) return;
             bool empty = visible.Count == 0;
-            _deviceEmpty.Text = _networkError != null ? "Red no disponible" : _peers.Count > 0 ? "Sin coincidencias" : "Sin equipos";
+            _deviceEmpty.Text = _networkError != null ? "Red no disponible" : _peers.Count > 0 ? "Sin coincidencias" :
+                                _publicNetwork ? "Sin equipos. " + NetworkProfile.Warning : "Sin equipos";
             _deviceEmpty.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
             _devices.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
         }
@@ -2942,6 +2974,7 @@ namespace Lazo
         {
             RefreshChatDot();
             if (!ChatPrefs.UseBalloon || _tray == null) return;
+            _balloonClick = null;
             try { _tray.ShowBalloonTip(4000, name, text, System.Windows.Forms.ToolTipIcon.Info); }
             catch { }
         }
@@ -2951,6 +2984,7 @@ namespace Lazo
             Dispatcher.BeginInvoke((Action)(() =>
             {
                 _peers = peers;
+                NoticeSharing();
                 foreach (Guid id in _joinAsked.Keys.Where(id => !peers.Any(p => p.Id == id && p.Sharing != null)).ToList()) _joinAsked.Remove(id);
                 if (_shareOpen) RefreshShareCard();
                 RefreshDots();
@@ -2958,6 +2992,82 @@ namespace Lazo
                 RenderResults();
                 if (!Theme.IsMinimal && _picked == null) ApplySize(false);
             }));
+        }
+
+        /// <summary>Quién comparte ahora, cuándo se avisó de cada persona y cuándo llegó su última invitación.</summary>
+        private HashSet<Guid> _liveNow = new HashSet<Guid>();
+        private readonly Dictionary<Guid, DateTime> _liveNoticed = new Dictionary<Guid, DateTime>();
+        private readonly Dictionary<Guid, DateTime> _screenInvited = new Dictionary<Guid, DateTime>();
+
+        /// <summary>Avisa cuando alguien empieza a compartir. Espera un momento: si además llega su invitación, basta con ella.</summary>
+        private void NoticeSharing()
+        {
+            HashSet<Guid> live = new HashSet<Guid>(_peers.Where(p => p.Sharing != null).Select(p => p.Id));
+            List<Guid> started = live.Where(id => !_liveNow.Contains(id) && !Recent(_liveNoticed, id, 60)).ToList();
+            _liveNow = live;
+            foreach (Guid id in started)
+            {
+                Guid who = id;
+                _liveNoticed[who] = DateTime.UtcNow;
+                After(2.5, () =>
+                {
+                    Peer peer = _peers.FirstOrDefault(p => p.Id == who && p.Sharing != null);
+                    if (peer == null || Recent(_screenInvited, who, 10)) return;
+                    ShowToast(peer.Name + " está compartiendo su pantalla");
+                    Balloon(peer.Name + " está compartiendo su pantalla", "Haz clic aquí para pedir unirte.", OpenSharePanel);
+                });
+            }
+        }
+
+        private static bool Recent(Dictionary<Guid, DateTime> times, Guid id, double seconds)
+        {
+            DateTime at;
+            return times.TryGetValue(id, out at) && (DateTime.UtcNow - at).TotalSeconds < seconds;
+        }
+
+        private static void After(double seconds, Action action)
+        {
+            DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds) };
+            timer.Tick += (s, e) => { timer.Stop(); action(); };
+            timer.Start();
+        }
+
+        private void OpenSharePanel()
+        {
+            CheckNetworkProfile();
+            ActivateFromElsewhere();
+            if (!_shareOpen) TogglePanel("share"); else RefreshShareCard();
+        }
+
+        /// <summary>Windows tiene esta red como Pública: lo que envían los demás puede no llegar.</summary>
+        private bool _publicNetwork;
+
+        private void CheckNetworkProfile()
+        {
+            Task.Run(() =>
+            {
+                bool found = NetworkProfile.AnyPublic() == true;
+                Dispatcher.BeginInvoke((Action)(() =>
+                {
+                    if (found == _publicNetwork) return;
+                    _publicNetwork = found;
+                    RefreshDevices();
+                    if (_shareOpen) RefreshShareCard();
+                }));
+            });
+        }
+
+        private void OnNetworkAddressChanged(object sender, EventArgs e) { CheckNetworkProfile(); }
+
+        private Action _balloonClick;
+
+        /// <summary>Notificación de Windows desde la bandeja; <paramref name="click"/> se ejecuta si la persona la pulsa.</summary>
+        private void Balloon(string title, string text, Action click)
+        {
+            if (_tray == null) return;
+            _balloonClick = click;
+            try { _tray.ShowBalloonTip(6000, title, text, System.Windows.Forms.ToolTipIcon.Info); }
+            catch (Exception ex) { DiagLog.Error("bandeja: no se pudo mostrar la notificación", ex); }
         }
 
         private async void BeginSend(string path, Peer peer)
@@ -3298,6 +3408,7 @@ namespace Lazo
             _tray.Text = "Lazo · transferencia local";
             _tray.Visible = true;
             _tray.DoubleClick += (s, e) => Dispatcher.BeginInvoke((Action)ShowAnimated);
+            _tray.BalloonTipClicked += (s, e) => Dispatcher.BeginInvoke((Action)(() => { Action click = _balloonClick; _balloonClick = null; if (click != null) click(); }));
             System.Windows.Forms.ContextMenuStrip menu = new System.Windows.Forms.ContextMenuStrip();
             menu.Items.Add("Abrir Lazo", null, (s, e) => Dispatcher.BeginInvoke((Action)ShowAnimated));
             menu.Items.Add("Chat", null, (s, e) => Dispatcher.BeginInvoke((Action)OpenChat));
@@ -3427,6 +3538,19 @@ namespace Lazo
             head.Children.Add(close);
             panel.Children.Add(head);
 
+            if (_publicNetwork)
+            {
+                TextBlock warning = Theme.Text(NetworkProfile.Warning, 11.5, Theme.Muted);
+                warning.TextWrapping = TextWrapping.Wrap;
+                panel.Children.Add(warning);
+                Button settings = Theme.Button("Abrir Configuración de red", false);
+                settings.MinHeight = 28;
+                settings.FontSize = 11.5;
+                settings.HorizontalAlignment = HorizontalAlignment.Left;
+                settings.Margin = new Thickness(0, 6, 0, 12);
+                settings.Click += (s, e) => NetworkProfile.OpenSettings();
+                panel.Children.Add(settings);
+            }
             BuildSharingNow(panel);
 
             if (_share != null)
@@ -3617,7 +3741,7 @@ namespace Lazo
             words.Children.Add(what);
             Grid.SetColumn(words, 1);
             row.Children.Add(words);
-            bool asked = _joinAsked.ContainsKey(peer.Id);
+            bool asked = Recent(_joinAsked, peer.Id, 60);
             Button join = Theme.Button(asked ? "Enviada" : "Unirme", !asked);
             join.MinHeight = 30;
             join.FontSize = 12;
@@ -3634,8 +3758,10 @@ namespace Lazo
 
         private async void RequestJoin(Peer peer)
         {
-            if (_preview || peer == null) return;
+            if (_preview || peer == null || Recent(_joinAsked, peer.Id, 5)) return;
             _joinAsked[peer.Id] = DateTime.UtcNow;
+            // Si nadie responde, «Unirme» vuelve a estar disponible.
+            After(61, () => { if (_shareOpen) RefreshShareCard(); });
             _autoAccept[peer.Id] = DateTime.UtcNow;
             RefreshShareCard();
             try
@@ -3933,6 +4059,7 @@ namespace Lazo
             session.PointerMoved += pointer => Dispatcher.BeginInvoke((Action)(() => { if (_shareOverlay == overlay) overlay.Pointers.Apply(pointer); }));
             session.PermissionRequested += (viewerId, name, kind) => Dispatcher.BeginInvoke((Action)(() => AskSharePermission(session, viewerId, name, kind)));
             session.ViewerLeft += viewerId => Dispatcher.BeginInvoke((Action)(() => DismissPrompts(viewerId)));
+            session.InviteFailed += (id, reason) => Dispatcher.BeginInvoke((Action)(() => OnInviteFailed(session, id, reason)));
             overlay.DrawingChanged += drawing => session.InputPaused = drawing;
             _shareOverlay = overlay;
             _share = session;
@@ -3948,6 +4075,16 @@ namespace Lazo
             RefreshShareCard();
             if (_chatPanel != null) _chatPanel.RefreshOpen();
             ShowToast(targets.Count == 1 ? "Invitación enviada a " + targets[0].Name : "Invitaciones enviadas");
+        }
+
+        /// <summary>No entró: se puede volver a invitar, y si Lazo está oculto se avisa con una notificación.</summary>
+        private void OnInviteFailed(ScreenShareSession session, Guid id, string reason)
+        {
+            if (_share != session) return;
+            _shareInvited.Remove(id);
+            RefreshShareCard();
+            if (_chatPanel != null) _chatPanel.RefreshOpen();
+            if (!IsVisible) Balloon("Compartir pantalla", reason, OpenSharePanel);
         }
 
         /// <summary>Desde el chat: invita a esa persona a la transmisión en curso, la detiene o elige qué compartir.</summary>
@@ -4129,48 +4266,64 @@ namespace Lazo
         private Task<IScreenSink> OnScreenOffered(ScreenInvite invite)
         {
             TaskCompletionSource<IScreenSink> response = new TaskCompletionSource<IScreenSink>();
+            DiagLog.Write("invitación de pantalla recibida de " + invite.Sender);
             Dispatcher.BeginInvoke((Action)(() =>
             {
-                Action open = () =>
+                try { ShowScreenInvite(invite, response); }
+                catch (Exception ex)
                 {
-                    // Todas las pantallas que veo van a una sola ventana; con dos o más, en mosaico.
-                    if (_stage == null)
-                    {
-                        ScreenStageWindow stage = new ScreenStageWindow();
-                        stage.Closed += (s, e) => { if (_stage == stage) _stage = null; };
-                        _stage = stage;
-                    }
-                    ScreenViewerView view = new ScreenViewerView(invite.Sender, invite.Source);
-                    _stage.Add(view);
-                    if (!_stage.IsVisible) _stage.Show();
-                    if (_stage.WindowState == WindowState.Minimized) _stage.WindowState = WindowState.Normal;
-                    _stage.Activate();
-                    response.TrySetResult(new ScreenViewer(view));
-                };
-                // Si yo pedí unirme hace poco, la invitación es la respuesta: se abre sin volver a preguntar.
-                DateTime asked;
-                if (_autoAccept.TryGetValue(invite.Id, out asked) && (DateTime.UtcNow - asked).TotalMinutes < 3)
-                {
-                    _autoAccept.Remove(invite.Id);
-                    _joinAsked.Remove(invite.Id);
-                    _shareAsked.Remove(invite.Id);
-                    if (_shareOpen) RefreshShareCard();
-                    open();
-                    return;
+                    // Sin esto la invitación se perdería en silencio para los dos.
+                    DiagLog.Error("invitación de pantalla: no se pudo mostrar", ex);
+                    Balloon(invite.Sender + " te invitó a ver su pantalla", "No se pudo abrir la invitación. Haz clic aquí para pedir unirte.", OpenSharePanel);
+                    response.TrySetResult(null);
                 }
-                ScreenInviteWindow prompt = new ScreenInviteWindow(invite, accept =>
-                {
-                    if (!accept) { response.TrySetResult(null); return; }
-                    open();
-                });
-                prompt.Show();
             }));
             return response.Task;
+        }
+
+        private void ShowScreenInvite(ScreenInvite invite, TaskCompletionSource<IScreenSink> response)
+        {
+            _screenInvited[invite.Id] = DateTime.UtcNow;
+            Action open = () =>
+            {
+                // Todas las pantallas que veo van a una sola ventana; con dos o más, en mosaico.
+                if (_stage == null)
+                {
+                    ScreenStageWindow stage = new ScreenStageWindow();
+                    stage.Closed += (s, e) => { if (_stage == stage) _stage = null; };
+                    _stage = stage;
+                }
+                ScreenViewerView view = new ScreenViewerView(invite.Sender, invite.Source);
+                _stage.Add(view);
+                if (!_stage.IsVisible) _stage.Show();
+                if (_stage.WindowState == WindowState.Minimized) _stage.WindowState = WindowState.Normal;
+                _stage.Activate();
+                response.TrySetResult(new ScreenViewer(view));
+            };
+            // Si yo pedí unirme hace poco, la invitación es la respuesta: se abre sin volver a preguntar.
+            DateTime asked;
+            if (_autoAccept.TryGetValue(invite.Id, out asked) && (DateTime.UtcNow - asked).TotalMinutes < 3)
+            {
+                _autoAccept.Remove(invite.Id);
+                _joinAsked.Remove(invite.Id);
+                _shareAsked.Remove(invite.Id);
+                if (_shareOpen) RefreshShareCard();
+                open();
+                return;
+            }
+            ScreenInviteWindow prompt = new ScreenInviteWindow(invite, accept =>
+            {
+                if (!accept) { response.TrySetResult(null); return; }
+                open();
+            });
+            prompt.Show();
+            try { System.Media.SystemSounds.Asterisk.Play(); } catch { }
         }
 
         private void Cleanup()
         {
             CloseTps();
+            System.Net.NetworkInformation.NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
             _motion.Cancel();
             _searchDelay.Stop();
             if (_everything != null) _everything.Dispose();

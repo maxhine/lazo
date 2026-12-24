@@ -268,11 +268,7 @@ namespace Lazo
                 {
                     byte[] payload = Encoding.UTF8.GetBytes("LAZO3|" + _id.ToString("D") + "|" + Label() + "|" + _transferPort + "|" + _identity.Fingerprint);
                     byte[] photo = Encoding.UTF8.GetBytes("LAZO3A|" + _id.ToString("D") + "|" + ProfilePhoto.Current);
-                    foreach (IPAddress address in BroadcastAddresses())
-                    {
-                        _udp.Send(payload, payload.Length, new IPEndPoint(address, _discoveryPort));
-                        _udp.Send(photo, photo.Length, new IPEndPoint(address, _discoveryPort));
-                    }
+                    Announce(payload, photo);
                     string sharing = _sharing;
                     if (sharing != null) AnnounceSharing(sharing);
                     lock (_peerLock)
@@ -309,14 +305,26 @@ namespace Lazo
         private void AnnounceSharing(string label)
         {
             if (_udp == null) return;
-            try
-            {
-                byte[] packet = Encoding.UTF8.GetBytes("LAZO3P|" + _id.ToString("D") + "|" + label);
-                foreach (IPAddress address in BroadcastAddresses())
-                    _udp.Send(packet, packet.Length, new IPEndPoint(address, _discoveryPort));
-            }
+            try { Announce(Encoding.UTF8.GetBytes("LAZO3P|" + _id.ToString("D") + "|" + label)); }
             catch (ObjectDisposedException) { }
-            catch (SocketException ex) { DiagLog.Error("descubrimiento: no se pudo anunciar la pantalla compartida", ex); }
+        }
+
+        /// <summary>
+        /// Envía los paquetes por la difusión de cada red y, además, directo a cada equipo ya conocido: algunos routers y puntos de
+        /// acceso Wi-Fi no reenvían la difusión, y sin esto esos equipos no verían a este ni sabrían que comparte. El Mac hace lo mismo.
+        /// </summary>
+        private void Announce(params byte[][] packets)
+        {
+            List<IPAddress> addresses = BroadcastAddresses().ToList();
+            lock (_peerLock)
+                foreach (Peer peer in _peers.Values)
+                    if (!addresses.Contains(peer.Address)) addresses.Add(peer.Address);
+            foreach (IPAddress address in addresses)
+            {
+                // Un destino que falla no deja sin anuncio a los demás.
+                try { foreach (byte[] packet in packets) _udp.Send(packet, packet.Length, new IPEndPoint(address, _discoveryPort)); }
+                catch (SocketException ex) { DiagLog.Error("descubrimiento: no se pudo anunciar (firewall o adaptador desconectado; se reintenta)", ex); }
+            }
         }
 
         /// <summary>Llamar con _peerLock tomado.</summary>
@@ -567,8 +575,16 @@ namespace Lazo
             {
                 Task connect = client.ConnectAsync(peer.Address, peer.Port);
                 if (await Task.WhenAny(connect, Task.Delay(connectTimeoutMs)).ConfigureAwait(false) != connect)
-                    throw new TimeoutException("El compañero no respondió.");
-                await connect.ConfigureAwait(false);
+                {
+                    // Al cerrar el cliente el intento pendiente falla: se observa para que no quede como excepción sin atender.
+                    Task ignored = connect.ContinueWith(t => { Exception late = t.Exception; }, TaskContinuationOptions.OnlyOnFaulted);
+                    throw new TimeoutException(peer.Name + " no respondió. Puede tener Lazo cerrado, o su firewall o la red Wi-Fi bloquean la conexión.");
+                }
+                try { await connect.ConfigureAwait(false); }
+                catch (SocketException ex)
+                {
+                    throw new IOException("No se pudo conectar con " + peer.Name + ". Comprueba que tenga Lazo abierto.", ex);
+                }
                 client.ReceiveTimeout = SecureSession.HandshakeTimeoutMs;
                 client.SendTimeout = 30000;
                 NetworkStream network = client.GetStream();
@@ -724,8 +740,14 @@ namespace Lazo
                 WriteText(writer, Label(), 80);
                 WriteText(writer, CleanLabel(source ?? "", 400), 1600);
                 writer.Flush();
-                if (await ReadByteAsync(connection.Stream, 65000).ConfigureAwait(false) != 1)
-                    throw new InvalidOperationException(peer.Name + " no aceptó ver la pantalla.");
+                int answer;
+                try { answer = await ReadByteAsync(connection.Stream, 65000).ConfigureAwait(false); }
+                catch (IOException)
+                {
+                    // Lazo 0.7.0 y 0.7.1 aparecen en la lista, pero cierran la conexión al recibir una invitación de pantalla.
+                    throw new InvalidOperationException("La invitación no le llegó a " + peer.Name + ": su Lazo se cerró o es una versión que no recibe pantallas. Pídele que actualice.");
+                }
+                if (answer != 1) throw new InvalidOperationException(peer.Name + " no aceptó ver la pantalla.");
                 return connection;
             }
             catch
