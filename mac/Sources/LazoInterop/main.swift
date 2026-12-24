@@ -6,6 +6,7 @@ import LazoCore
 //   lazo-interop serve <perfil> <carpeta> <udp> <tcp>        espera y acepta todo (empareja solo)
 //   lazo-interop send  <perfil> <ip> <tcp> <id> <huella> <archivo> <mensaje>
 //   lazo-interop self  <carpeta>                              Mac ↔ Mac en el mismo equipo
+//   lazo-interop eyes                                         trazos de los ojos (scripts/test-eyes.sh)
 
 setvbuf(stdout, nil, _IOLBF, 0)
 let args = CommandLine.arguments
@@ -113,6 +114,9 @@ case "self":
     ok("control remoto: bloqueo tras 5 intentos fallidos (incluso con la contraseña correcta)")
     b.stop()
 
+case "eyes":
+    EyeRecorder.run()
+
 default:
-    print("Uso: lazo-interop serve|send|self …")
+    print("Uso: lazo-interop serve|send|self|eyes …")
 }

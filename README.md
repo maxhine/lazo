@@ -81,7 +81,7 @@ Windows y Mac tienen las mismas funciones y la misma interfaz. Las únicas difer
 | Control remoto con contraseña (anfitrión y visor) | ✓ | ✓ |
 | Atajos de emergencia (Ctrl+Alt izquierdo + Q, X, A, R) | Ctrl+Alt | ⌃⌥ |
 | Interfaz Minimal y Standard, temas, acento, Liquid Glass, fondo de inicio, foto de perfil | ✓ | ✓ |
-| Descanso Visual (20-20-20, pausa activa) | ✓ | ✓ |
+| Descanso Visual (20-20-20, pausa activa, 10 estilos de ojos animados) | ✓ | ✓ |
 | Xpace: mapa, lista, archivos grandes, tipos, quitar archivos y sugerencias de qué borrar | ✓ | ✓ |
 | Equipos conocidos y verificación con código | ✓ | ✓ |
 | Actualización automática con firma | ✓ | ✓ |

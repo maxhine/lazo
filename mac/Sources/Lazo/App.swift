@@ -14,6 +14,11 @@ enum LazoMain {
             MainActor.assumeIsolated { Previews.run(URL(fileURLWithPath: args[index + 1])) }
             return
         }
+        if let index = args.firstIndex(of: "--preview-eyes"), index + 1 < args.count {
+            app.setActivationPolicy(.prohibited)
+            MainActor.assumeIsolated { Previews.eyes(URL(fileURLWithPath: args[index + 1])) }
+            return
+        }
         if let index = args.firstIndex(of: "--chat-vectors"), index + 2 < args.count {
             func text(_ b64: String) -> String { String(decoding: Data(base64Encoded: b64) ?? Data(), as: UTF8.self) }
             let (id, clean) = WireId.unwrap(text(args[index + 1]))

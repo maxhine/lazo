@@ -67,6 +67,16 @@ enum Previews {
         print("Capturas en \(folder.path)")
     }
 
+    /// `Lazo --preview-eyes <carpeta>`: cada estilo de ojos del Descanso Visual a pantalla completa y el selector.
+    static func eyes(_ folder: URL) {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for design in EyeDesign.allCases where design != .classic {
+            save(EyeSketch(design: design, time: design.thumb, scene: true).frame(width: 1280, height: 620).background(Color.black), folder, "ojos-\(design.key)")
+        }
+        save(Card { EyePicker(selection: .constant(.moe)) }.frame(width: 360), folder, "selector")
+        print("Ojos en \(folder.path)")
+    }
+
     private static func save<V: View>(_ view: V, _ folder: URL, _ name: String) {
         let host = NSHostingView(rootView: view)
         let size = host.fittingSize

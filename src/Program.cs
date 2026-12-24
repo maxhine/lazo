@@ -45,6 +45,15 @@ namespace Lazo
                 alertApp.Run(new EyeCareAlertWindow(EyeCareBreakType.MicroBreak, 20));
                 return;
             }
+            foreach (string arg in args)
+            {
+                if (!arg.StartsWith("--preview-eyes=")) continue;
+                // Ojos del descanso a pantalla completa durante 20 s, p. ej. --preview-eyes=heroico.
+                Theme.Load();
+                Application eyesApp = new Application();
+                eyesApp.Run(new EyeCareEyesWindow(20, EyeArt.Parse(arg.Substring(15))));
+                return;
+            }
             if (Array.IndexOf(args, "--preview-pointers") >= 0)
             {
                 // Punteros colaborativos sobre un fondo, para revisar su aspecto.

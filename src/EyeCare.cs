@@ -39,6 +39,7 @@ namespace Lazo
         public bool SoundEnabled { get; private set; }
         public EyeCareClockMode ClockMode { get; private set; }
         public EyeCareRestStyle RestStyle { get; private set; }
+        public EyeDesign Eyes { get; private set; }
 
         public event Action Ticked;
         public event Action StateChanged;
@@ -96,6 +97,14 @@ namespace Lazo
         {
             if (RestStyle == style) return;
             RestStyle = style;
+            SaveSettings();
+            if (StateChanged != null) StateChanged();
+        }
+
+        public void SetEyes(EyeDesign design)
+        {
+            if (Eyes == design) return;
+            Eyes = design;
             SaveSettings();
             if (StateChanged != null) StateChanged();
         }
@@ -246,7 +255,7 @@ namespace Lazo
             }
 
             Window alert = type == EyeCareBreakType.MicroBreak && RestStyle == EyeCareRestStyle.Eyes
-                ? (Window)new EyeCareEyesWindow(durationSeconds)
+                ? (Window)new EyeCareEyesWindow(durationSeconds, Eyes)
                 : new EyeCareAlertWindow(type, durationSeconds);
             _currentAlert = alert;
             alert.Closed += (s, e) =>
@@ -336,6 +345,9 @@ namespace Lazo
                         case "rest":
                             RestStyle = val == "eyes" ? EyeCareRestStyle.Eyes : EyeCareRestStyle.Notice;
                             break;
+                        case "eyes":
+                            Eyes = EyeArt.Parse(val);
+                            break;
                         case "savedutc":
                             DateTime parsed;
                             if (DateTime.TryParse(val, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out parsed))
@@ -375,7 +387,7 @@ namespace Lazo
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 string content = string.Format(
                     CultureInfo.InvariantCulture,
-                    "clock={0}\nsound={1}\npaused={2}\ndate={3}\nmicro={4}\nactive={5}\nwork={6}\nmicroleft={7}\nactiveleft={8}\nsavedutc={9}\nrest={10}\n",
+                    "clock={0}\nsound={1}\npaused={2}\ndate={3}\nmicro={4}\nactive={5}\nwork={6}\nmicroleft={7}\nactiveleft={8}\nsavedutc={9}\nrest={10}\neyes={11}\n",
                     ClockMode == EyeCareClockMode.Analog ? "analog" : "digital",
                     SoundEnabled,
                     IsPaused,
@@ -386,7 +398,8 @@ namespace Lazo
                     SecondsToMicroBreak,
                     SecondsToActivePause,
                     DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture),
-                    RestStyle == EyeCareRestStyle.Eyes ? "eyes" : "notice");
+                    RestStyle == EyeCareRestStyle.Eyes ? "eyes" : "notice",
+                    EyeArt.Key(Eyes));
                 File.WriteAllText(path, content);
             }
             catch { }
@@ -768,6 +781,7 @@ namespace Lazo
         private readonly CheckBox _pauseCheck;
         private readonly Border _segmentContainer;
         private readonly Border _restStyleHost;
+        private readonly Border _eyesHost;
 
         public event Action ContentChanged;
 
@@ -878,8 +892,10 @@ namespace Lazo
             restLabel.Margin = new Thickness(0, 2, 0, 4);
             Children.Add(restLabel);
             _restStyleHost = new Border { Margin = new Thickness(0, 0, 0, 8) };
+            _eyesHost = new Border { Margin = new Thickness(-2, 0, -2, 8) };
             RebuildRestStyle();
             Children.Add(_restStyleHost);
+            Children.Add(_eyesHost);
 
             // 7. Checkboxes de Preferencias
             _soundCheck = new CheckBox
@@ -993,7 +1009,34 @@ namespace Lazo
             _restStyleHost.CornerRadius = new CornerRadius(16);
             _restStyleHost.Padding = new Thickness(3);
             _restStyleHost.Child = grid;
+            RebuildEyes();
             if (ContentChanged != null) ContentChanged();
+        }
+
+        /// <summary>Selector de ojos: solo aparece cuando el descanso se avisa con los ojos.</summary>
+        private void RebuildEyes()
+        {
+            bool visible = EyeCareService.Instance.RestStyle == EyeCareRestStyle.Eyes;
+            _eyesHost.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            _eyesHost.Child = null;
+            if (!visible) return;
+            EyeDesign current = EyeCareService.Instance.Eyes;
+            StackPanel panel = new StackPanel();
+            TextBlock label = Theme.Text("Ojos: " + EyeArt.Name(current), 11, Theme.Ink, FontWeights.SemiBold);
+            label.Margin = new Thickness(2, 0, 2, 4);
+            panel.Children.Add(label);
+            System.Windows.Controls.Primitives.UniformGrid grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 5 };
+            foreach (EyeDesign design in Enum.GetValues(typeof(EyeDesign)))
+            {
+                EyeDesign choice = design;
+                grid.Children.Add(new EyeThumb(choice, choice == current, () =>
+                {
+                    EyeCareService.Instance.SetEyes(choice);
+                    RebuildEyes();
+                }));
+            }
+            panel.Children.Add(grid);
+            _eyesHost.Child = panel;
         }
 
         public void RebuildSegment()
@@ -1195,7 +1238,9 @@ namespace Lazo
     {
         private readonly bool _host;
         private readonly List<EyeCareEyesWindow> _covers = new List<EyeCareEyesWindow>();
-        private readonly EyeGaze _gaze = new EyeGaze();
+        private readonly EyeDesign _design;
+        private readonly EyeGaze _gaze;     // ojos clásicos
+        private readonly EyeArtView _art;   // el resto de estilos
         private readonly TextBlock _count;
         private readonly DispatcherTimer _timer;
         private readonly DispatcherTimer _motion;
@@ -1207,13 +1252,14 @@ namespace Lazo
         private int _blinkIn;
         private DateTime _started;
 
-        public EyeCareEyesWindow(int seconds)
-            : this(seconds, true)
+        public EyeCareEyesWindow(int seconds, EyeDesign design)
+            : this(seconds, design, true)
         {
         }
 
-        private EyeCareEyesWindow(int seconds, bool host)
+        private EyeCareEyesWindow(int seconds, EyeDesign design, bool host)
         {
+            _design = design;
             _host = host;
             _remaining = seconds;
             _started = DateTime.UtcNow;
@@ -1233,8 +1279,16 @@ namespace Lazo
             Grid root = new Grid();
             root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            _gaze.IsHitTestVisible = false;
-            root.Children.Add(_gaze);
+            if (design == EyeDesign.Classic)
+            {
+                _gaze = new EyeGaze { IsHitTestVisible = false };
+                root.Children.Add(_gaze);
+            }
+            else
+            {
+                _art = new EyeArtView(design) { IsHitTestVisible = false, ClipToBounds = true };
+                root.Children.Add(_art);
+            }
             StackPanel foot = new StackPanel
             {
                 Margin = new Thickness(0, 0, 0, 36),
@@ -1315,7 +1369,7 @@ namespace Lazo
             foreach (System.Windows.Forms.Screen screen in System.Windows.Forms.Screen.AllScreens)
             {
                 if (screen.DeviceName == here.DeviceName) continue;
-                EyeCareEyesWindow cover = new EyeCareEyesWindow(_remaining, false);
+                EyeCareEyesWindow cover = new EyeCareEyesWindow(_remaining, _design, false);
                 cover.Tag = screen;
                 _covers.Add(cover);
                 cover.Show();
@@ -1343,6 +1397,13 @@ namespace Lazo
 
         private void StepMotion()
         {
+            if (_art != null)
+            {
+                double time = (DateTime.UtcNow - _started).TotalSeconds;
+                _art.Time = time;
+                foreach (EyeCareEyesWindow cover in _covers) cover._art.Time = time;
+                return;
+            }
             _blinkIn--;
             if (_blinkIn <= 0 && _lidTarget < 0.5)
             {
